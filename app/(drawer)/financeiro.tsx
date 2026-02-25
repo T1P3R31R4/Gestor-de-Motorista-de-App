@@ -4,35 +4,11 @@ import { useFocusEffect } from 'expo-router';
 import * as SQLite from 'expo-sqlite';
 import React, { useCallback, useState } from 'react';
 import { ActivityIndicator, FlatList, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { BarChart, PieChart } from "react-native-gifted-charts";
+import { BarChart, LineChart, PieChart } from "react-native-gifted-charts";
 
-// --- Tipos de Dados ---
-interface Turno {
-  type: 'RECEITA';
-  id: number;
-  date: string;
-  amount: number;
-  description: string; // Ex: "Uber, 99"
-  details: string;     // Ex: "150km • 12 viagens"
-}
-
-interface Despesa {
-  type: 'DESPESA';
-  id: number;
-  date: string;
-  amount: number;
-  description: string; // Ex: "Manutenção"
-  details: string;     // Ex: "Troca de Óleo"
-}
-
-interface Abastecimento {
-  type: 'COMBUSTIVEL';
-  id: number;
-  date: string;
-  amount: number;
-  description: string; // "Abastecimento"
-  details: string;     // Ex: "30L • R$ 5.59/L"
-}
+interface Turno { type: 'RECEITA'; id: number; date: string; amount: number; description: string; details: string; }
+interface Despesa { type: 'DESPESA'; id: number; date: string; amount: number; description: string; details: string; is_personal: boolean; }
+interface Abastecimento { type: 'COMBUSTIVEL'; id: number; date: string; amount: number; description: string; details: string; }
 
 type Transacao = Turno | Despesa | Abastecimento;
 
@@ -41,17 +17,18 @@ export default function FinanceiroScreen() {
   const [transacoes, setTransacoes] = useState<Transacao[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Estados para Gráficos
+  // Estados Gráficos
   const [dadosPizza, setDadosPizza] = useState<any[]>([]);
   const [dadosBarras, setDadosBarras] = useState<any[]>([]);
-  const [resumo, setResumo] = useState({ receita: 0, despesa: 0, lucro: 0 });
+  const [dadosLinha, setDadosLinha] = useState<any[]>([]); // Novo gráfico de linha
+  const [resumo, setResumo] = useState({ receita: 0, despesaCarro: 0, despesaPessoal: 0, lucroOp: 0 });
 
   const carregarDados = async () => {
     try {
       setLoading(true);
       const db = await SQLite.openDatabaseAsync('uberlucrativo.db');
 
-      // 1. Buscar Turnos (Receitas)
+      // 1. Receitas
       const shifts = await db.getAllAsync<any>(`
         SELECT s.id, s.start_time as date, 
         (SELECT SUM(amount) FROM rides WHERE shift_id = s.id) as amount,
@@ -60,28 +37,28 @@ export default function FinanceiroScreen() {
         FROM shifts s WHERE s.end_time IS NOT NULL
       `);
 
-      // 2. Buscar Despesas
+      // 2. Despesas
       const expenses = await db.getAllAsync<any>(`
-        SELECT id, date, amount, category as description, description as details FROM expenses
+        SELECT id, date, amount, category as description, description as details, is_personal FROM expenses
       `);
 
-      // 3. Buscar Abastecimentos
+      // 3. Combustível
       const fuel = await db.getAllAsync<any>(`
         SELECT id, date, total_paid as amount, 'Abastecimento' as description, 
         liters || 'L • R$ ' || printf('%.2f', price_per_liter) || '/L' as details 
         FROM fuel_logs
       `);
 
-      // 4. Unificar e Ordenar (Extrato)
+      // 4. Extrato Unificado
       const listaUnificada: Transacao[] = [
         ...shifts.map(s => ({ type: 'RECEITA', ...s, description: s.platforms || 'Vários Apps', amount: s.amount || 0 } as Turno)),
-        ...expenses.map(e => ({ type: 'DESPESA', ...e } as Despesa)),
+        ...expenses.map(e => ({ type: 'DESPESA', ...e, is_personal: e.is_personal === 1 } as Despesa)),
         ...fuel.map(f => ({ type: 'COMBUSTIVEL', ...f } as Abastecimento)),
       ].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
       setTransacoes(listaUnificada);
 
-      // 5. Processar Dados para Relatórios (Mês Atual)
+      // 5. Relatórios (Mês Atual)
       const mesAtual = new Date().getMonth();
       const anoAtual = new Date().getFullYear();
 
@@ -91,47 +68,55 @@ export default function FinanceiroScreen() {
       });
 
       const receitaMes = transacoesMes.filter(t => t.type === 'RECEITA').reduce((acc, t) => acc + t.amount, 0);
-      const despesaMes = transacoesMes.filter(t => t.type !== 'RECEITA').reduce((acc, t) => acc + t.amount, 0);
+      const despesasCarroMes = transacoesMes.filter(t => (t.type === 'COMBUSTIVEL') || (t.type === 'DESPESA' && !t.is_personal)).reduce((acc, t) => acc + t.amount, 0);
+      const despesasPessoalMes = transacoesMes.filter(t => t.type === 'DESPESA' && t.is_personal).reduce((acc, t) => acc + t.amount, 0);
 
       setResumo({
         receita: receitaMes,
-        despesa: despesaMes,
-        lucro: receitaMes - despesaMes
+        despesaCarro: despesasCarroMes,
+        despesaPessoal: despesasPessoalMes,
+        lucroOp: receitaMes - despesasCarroMes
       });
 
-      // Gráfico de Barras (Receita x Despesa)
+      // --- GRÁFICOS ---
+
+      // A. Barras (Comparativo)
       setDadosBarras([
         { value: receitaMes, label: 'Entradas', frontColor: '#4CD137' },
-        { value: despesaMes, label: 'Saídas', frontColor: '#FF4757' },
+        { value: despesasCarroMes, label: 'Carro', frontColor: '#FF4757' },
+        { value: despesasPessoalMes, label: 'Pessoal', frontColor: '#FFA502' },
       ]);
 
-      // Gráfico de Pizza (Apps) - Recalcula query específica para garantir precisão
-      const resultApps = await db.getAllAsync<{ platform: string, total: number }>(`
-        SELECT platform, SUM(amount) as total FROM rides GROUP BY platform ORDER BY total DESC
-      `);
+      // B. Pizza (Apps)
+      const resultApps = await db.getAllAsync<{ platform: string, total: number }>(`SELECT platform, SUM(amount) as total FROM rides GROUP BY platform ORDER BY total DESC`);
       const cores = ['#4CD137', '#00A8FF', '#9C88FF', '#E1B12C', '#FF4757'];
       setDadosPizza(resultApps.map((item, index) => ({
-        value: item.total,
-        color: cores[index % cores.length],
-        text: item.platform,
-        shiftTextY: -10,
+        value: item.total, color: cores[index % cores.length], text: item.platform, shiftTextY: -10,
       })));
 
-    } catch (error) {
-      console.error("Erro ao carregar financeiro:", error);
-    } finally {
-      setLoading(false);
-    }
+      // C. Linha (Evolução Diária - Últimos 7 turnos)
+      // Agrupa receitas por dia
+      const receitasPorDia = shifts.reduce((acc: any, curr: any) => {
+        const dia = new Date(curr.date).getDate().toString();
+        acc[dia] = (acc[dia] || 0) + curr.amount;
+        return acc;
+      }, {});
+
+      const dadosLinhaFormatados = Object.keys(receitasPorDia).map(dia => ({
+        value: receitasPorDia[dia],
+        label: dia,
+        dataPointText: receitasPorDia[dia].toFixed(0)
+      })).slice(-7); // Pega os últimos 7 dias que tiveram trabalho
+
+      setDadosLinha(dadosLinhaFormatados);
+
+    } catch (error) { console.error(error); } finally { setLoading(false); }
   };
 
-  useFocusEffect(
-    useCallback(() => {
-      carregarDados();
-    }, [])
-  );
+  useFocusEffect(useCallback(() => { carregarDados(); }, []));
 
-  const formatarData = (isoString: string) => {
-    const data = new Date(isoString);
+  const formatarData = (iso: string) => {
+    const data = new Date(iso);
     return `${data.getDate().toString().padStart(2, '0')}/${(data.getMonth() + 1).toString().padStart(2, '0')}`;
   };
 
@@ -143,14 +128,11 @@ export default function FinanceiroScreen() {
 
     if (item.type === 'DESPESA') {
       iconName = 'wallet-outline';
-      iconColor = '#FF4757';
-      amountColor = '#FF4757';
+      if (item.is_personal) { iconColor = '#FFA502'; amountColor = '#FFA502'; }
+      else { iconColor = '#FF4757'; amountColor = '#FF4757'; }
       sinal = '-';
     } else if (item.type === 'COMBUSTIVEL') {
-      iconName = 'color-fill-outline';
-      iconColor = colors.warning; // Amarelo
-      amountColor = colors.warning;
-      sinal = '-';
+      iconName = 'color-fill-outline'; iconColor = colors.warning; amountColor = colors.warning; sinal = '-';
     }
 
     return (
@@ -164,9 +146,7 @@ export default function FinanceiroScreen() {
             <Text style={styles.cardDetail}>{item.details}</Text>
             <Text style={styles.cardDate}>{formatarData(item.date)}</Text>
           </View>
-          <Text style={[styles.amountText, { color: amountColor }]}>
-            {sinal} R$ {item.amount.toFixed(2)}
-          </Text>
+          <Text style={[styles.amountText, { color: amountColor }]}>{sinal} R$ {item.amount.toFixed(2)}</Text>
         </View>
       </View>
     );
@@ -174,115 +154,92 @@ export default function FinanceiroScreen() {
 
   return (
     <View style={styles.container}>
-      {/* Cabeçalho */}
-      <View style={styles.header}>
-        <Text style={styles.screenTitle}>Gestão Financeira</Text>
-      </View>
-
-      {/* Seletor de Abas */}
+      <View style={styles.header}><Text style={styles.screenTitle}>Gestão Financeira</Text></View>
       <View style={styles.tabsContainer}>
-        <TouchableOpacity
-          style={[styles.tabButton, abaAtiva === 'extrato' && styles.tabActive]}
-          onPress={() => setAbaAtiva('extrato')}
-        >
-          <Text style={[styles.tabText, abaAtiva === 'extrato' && styles.tabTextActive]}>Extrato</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.tabButton, abaAtiva === 'relatorios' && styles.tabActive]}
-          onPress={() => setAbaAtiva('relatorios')}
-        >
-          <Text style={[styles.tabText, abaAtiva === 'relatorios' && styles.tabTextActive]}>Relatórios</Text>
-        </TouchableOpacity>
+        <TouchableOpacity style={[styles.tabButton, abaAtiva === 'extrato' && styles.tabActive]} onPress={() => setAbaAtiva('extrato')}><Text style={[styles.tabText, abaAtiva === 'extrato' && styles.tabTextActive]}>Extrato</Text></TouchableOpacity>
+        <TouchableOpacity style={[styles.tabButton, abaAtiva === 'relatorios' && styles.tabActive]} onPress={() => setAbaAtiva('relatorios')}><Text style={[styles.tabText, abaAtiva === 'relatorios' && styles.tabTextActive]}>Relatórios</Text></TouchableOpacity>
       </View>
 
-      {loading ? (
-        <ActivityIndicator size="large" color={colors.primary} style={{ marginTop: 50 }} />
-      ) : (
+      {loading ? <ActivityIndicator size="large" color={colors.primary} style={{ marginTop: 50 }} /> : (
         <>
           {abaAtiva === 'extrato' ? (
-            <FlatList
-              data={transacoes}
-              keyExtractor={(item) => item.type + item.id}
-              renderItem={renderExtratoItem}
-              contentContainerStyle={{ paddingBottom: 20 }}
-              ListEmptyComponent={
-                <Text style={styles.emptyText}>Nenhuma movimentação registrada.</Text>
-              }
-            />
+            <FlatList data={transacoes} keyExtractor={(item) => item.type + item.id} renderItem={renderExtratoItem} contentContainerStyle={{ paddingBottom: 20 }} />
           ) : (
             <ScrollView contentContainerStyle={{ paddingBottom: 30 }}>
 
-              {/* Card de Resumo do Mês */}
+              {/* RESUMO (GRID 2x2) */}
               <View style={styles.resumoContainer}>
                 <Text style={styles.sectionTitle}>Balanço do Mês</Text>
-                <View style={styles.resumoRow}>
+                <View style={styles.gridResumo}>
                   <View style={styles.resumoItem}>
-                    <Text style={styles.resumoLabel}>Entradas</Text>
+                    <Text style={styles.resumoLabel}>Faturamento</Text>
                     <Text style={[styles.resumoValue, { color: '#4CD137' }]}>R$ {resumo.receita.toFixed(0)}</Text>
                   </View>
-                  <View style={styles.verticalDivider} />
                   <View style={styles.resumoItem}>
-                    <Text style={styles.resumoLabel}>Saídas</Text>
-                    <Text style={[styles.resumoValue, { color: '#FF4757' }]}>R$ {resumo.despesa.toFixed(0)}</Text>
+                    <Text style={styles.resumoLabel}>Lucro Oficina</Text>
+                    <Text style={[styles.resumoValue, { color: '#4CD137' }]}>R$ {resumo.lucroOp.toFixed(0)}</Text>
                   </View>
-                  <View style={styles.verticalDivider} />
                   <View style={styles.resumoItem}>
-                    <Text style={styles.resumoLabel}>Lucro</Text>
-                    <Text style={[styles.resumoValue, { color: resumo.lucro >= 0 ? '#4CD137' : '#FF4757' }]}>
-                      R$ {resumo.lucro.toFixed(0)}
-                    </Text>
+                    <Text style={styles.resumoLabel}>Custo Carro</Text>
+                    <Text style={[styles.resumoValue, { color: '#FF4757' }]}>R$ {resumo.despesaCarro.toFixed(0)}</Text>
+                  </View>
+                  <View style={styles.resumoItem}>
+                    <Text style={styles.resumoLabel}>Gastos Pessoais</Text>
+                    <Text style={[styles.resumoValue, { color: '#FFA502' }]}>R$ {resumo.despesaPessoal.toFixed(0)}</Text>
                   </View>
                 </View>
               </View>
 
-              {/* Gráfico de Barras */}
+              {/* GRÁFICO LINHA (NOVO) */}
               <View style={styles.chartContainer}>
-                <Text style={styles.chartTitle}>Comparativo Entradas vs Saídas</Text>
+                <Text style={styles.chartTitle}>Evolução Diária (Faturamento)</Text>
+                {dadosLinha.length > 0 ? (
+                  <LineChart
+                    data={dadosLinha}
+                    color="#4CD137"
+                    thickness={3}
+                    dataPointsColor="#4CD137"
+                    xAxisLabelTextStyle={{ color: '#ccc', fontSize: 10 }}
+                    yAxisTextStyle={{ color: '#ccc', fontSize: 10 }}
+                    yAxisThickness={0}
+                    xAxisThickness={1}
+                    xAxisColor="#333"
+                    hideRules
+                    initialSpacing={10}
+                  />
+                ) : <Text style={{ color: '#666', textAlign: 'center' }}>Poucos dados para exibir gráfico</Text>}
+              </View>
+
+              {/* GRÁFICO BARRAS */}
+              <View style={styles.chartContainer}>
+                <Text style={styles.chartTitle}>Entradas vs Saídas</Text>
                 <BarChart
                   data={dadosBarras}
-                  barWidth={50}
-                  noOfSections={4}
+                  barWidth={40}
                   barBorderRadius={4}
                   frontColor="lightgray"
                   yAxisThickness={0}
                   xAxisThickness={0}
-                  yAxisTextStyle={{ color: 'gray' }}
+                  yAxisTextStyle={{ color: '#ccc' }} // CORRIGIDO: TEXTO BRANCO
+                  xAxisLabelTextStyle={{ color: '#ccc' }} // CORRIGIDO: TEXTO BRANCO
                   isAnimated
+                  noOfSections={4}
                 />
               </View>
 
-              {/* Gráfico de Pizza (Apps) */}
+              {/* GRÁFICO PIZZA */}
               <View style={styles.chartContainer}>
-                <Text style={styles.chartTitle}>Distribuição por App (Total)</Text>
+                <Text style={styles.chartTitle}>Distribuição por App</Text>
                 <View style={{ alignItems: 'center' }}>
-                  <PieChart
-                    data={dadosPizza}
-                    donut
-                    showGradient
-                    sectionAutoFocus
-                    radius={80}
-                    innerRadius={50}
-                    innerCircleColor={'#1E1E1E'}
-                    centerLabelComponent={() => {
-                      return (
-                        <View style={{ justifyContent: 'center', alignItems: 'center' }}>
-                          <Text style={{ color: 'white', fontSize: 16, fontWeight: 'bold' }}>Total</Text>
-                        </View>
-                      );
-                    }}
-                  />
+                  <PieChart data={dadosPizza} donut showGradient sectionAutoFocus radius={80} innerRadius={50} innerCircleColor={'#1E1E1E'}
+                    centerLabelComponent={() => <View style={{ justifyContent: 'center', alignItems: 'center' }}><Text style={{ color: 'white', fontSize: 16, fontWeight: 'bold' }}>Total</Text></View>} />
                 </View>
-                {/* Legenda */}
                 <View style={styles.legendContainer}>
                   {dadosPizza.map((item, index) => (
-                    <View key={index} style={styles.legendItem}>
-                      <View style={[styles.legendColor, { backgroundColor: item.color }]} />
-                      <Text style={styles.legendText}>{item.text}</Text>
-                    </View>
+                    <View key={index} style={styles.legendItem}><View style={[styles.legendColor, { backgroundColor: item.color }]} /><Text style={styles.legendText}>{item.text}</Text></View>
                   ))}
                 </View>
               </View>
-
             </ScrollView>
           )}
         </>
@@ -295,15 +252,11 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#121212', padding: 20 },
   header: { marginTop: 10, marginBottom: 15 },
   screenTitle: { fontSize: 26, fontWeight: 'bold', color: '#fff' },
-
-  // Tabs
   tabsContainer: { flexDirection: 'row', backgroundColor: '#1E1E1E', borderRadius: 10, padding: 4, marginBottom: 20 },
   tabButton: { flex: 1, paddingVertical: 10, alignItems: 'center', borderRadius: 8 },
   tabActive: { backgroundColor: '#333' },
   tabText: { color: '#666', fontWeight: 'bold' },
   tabTextActive: { color: '#fff' },
-
-  // Extrato Cards
   card: { backgroundColor: '#1E1E1E', borderRadius: 12, padding: 15, marginBottom: 10 },
   cardRow: { flexDirection: 'row', alignItems: 'center' },
   iconBox: { width: 44, height: 44, borderRadius: 22, justifyContent: 'center', alignItems: 'center' },
@@ -312,22 +265,18 @@ const styles = StyleSheet.create({
   cardDate: { color: '#666', fontSize: 10, marginTop: 4 },
   amountText: { fontSize: 16, fontWeight: 'bold' },
 
-  // Relatórios
+  // Resumo Grid 2x2
   resumoContainer: { backgroundColor: '#1E1E1E', borderRadius: 12, padding: 20, marginBottom: 20 },
   sectionTitle: { color: '#fff', fontSize: 18, fontWeight: 'bold', marginBottom: 15 },
-  resumoRow: { flexDirection: 'row', justifyContent: 'space-between' },
-  resumoItem: { alignItems: 'center', flex: 1 },
+  gridResumo: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 15 },
+  resumoItem: { width: '45%', backgroundColor: '#2C2C2C', padding: 10, borderRadius: 8, alignItems: 'center' },
   resumoLabel: { color: '#aaa', fontSize: 12, marginBottom: 5 },
-  resumoValue: { fontSize: 18, fontWeight: 'bold' },
-  verticalDivider: { width: 1, backgroundColor: '#333', height: '100%' },
+  resumoValue: { fontSize: 16, fontWeight: 'bold' },
 
   chartContainer: { backgroundColor: '#1E1E1E', borderRadius: 12, padding: 20, marginBottom: 20 },
   chartTitle: { color: '#fff', fontSize: 16, fontWeight: 'bold', marginBottom: 20 },
-
   legendContainer: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', marginTop: 20, gap: 10 },
   legendItem: { flexDirection: 'row', alignItems: 'center', marginRight: 10 },
   legendColor: { width: 10, height: 10, borderRadius: 5, marginRight: 5 },
   legendText: { color: '#ccc', fontSize: 12 },
-
-  emptyText: { color: '#666', textAlign: 'center', marginTop: 40, fontStyle: 'italic' },
 });

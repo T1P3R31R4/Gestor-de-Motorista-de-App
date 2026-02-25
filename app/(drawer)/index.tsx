@@ -12,9 +12,8 @@ export default function HomeScreen() {
 
   const custoKm = getCustoPorKm ? getCustoPorKm() : "0.00";
 
-  // Cálculo da Meta (Baseada no Lucro ou no Caixa? Geralmente Caixa, mas pode ser Lucro)
-  // Vamos manter Caixa por enquanto.
-  const progressoMeta = dados.metaMensal > 0 ? (dados.caixaAtual / dados.metaMensal) : 0;
+  // Meta baseada no Faturamento
+  const progressoMeta = dados.metaMensal > 0 ? (dados.faturamento / dados.metaMensal) : 0;
   const porcentagemMeta = Math.min(100, Math.round(progressoMeta * 100));
 
   const getCorCusto = () => {
@@ -24,28 +23,27 @@ export default function HomeScreen() {
     return colors.primary;
   };
 
-  // Cor do Lucro (Verde se positivo, Vermelho se negativo/prejuízo)
-  const corLucro = dados.lucroLiquido >= 0 ? '#4CD137' : '#FF4757';
+  const corLucroOp = dados.lucroOperacional >= 0 ? '#4CD137' : '#FF4757';
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={{ paddingBottom: 40 }}>
       <StatusBar barStyle="light-content" backgroundColor="#121212" />
 
+      {/* HEADER */}
       <View style={styles.header}>
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
           <View>
             <Text style={styles.greeting}>Uber Lucrativo</Text>
-            <Text style={styles.subGreeting}>Resumo do Mês</Text>
+            <Text style={styles.subGreeting}>Visão Geral do Negócio</Text>
           </View>
           <TouchableOpacity onPress={() => router.push('/configuracoes')}>
             <Ionicons name="settings-outline" size={24} color="#aaa" />
           </TouchableOpacity>
         </View>
 
-        {/* Barra de Progresso da Meta */}
         <View style={styles.goalContainer}>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 5 }}>
-            <Text style={styles.goalText}>Meta de Faturamento: R$ {dados.metaMensal}</Text>
+            <Text style={styles.goalText}>Meta: R$ {dados.metaMensal}</Text>
             <Text style={[styles.goalText, { color: '#4CD137' }]}>{porcentagemMeta}%</Text>
           </View>
           <View style={styles.progressBarBackground}>
@@ -56,31 +54,32 @@ export default function HomeScreen() {
 
       {dados ? (
         <View style={styles.grid}>
-          {/* LINHA 1: O "Dinheiro" */}
+          {/* LINHA 1: A Realidade Financeira (O que sua planilha mostrava) */}
           <DashboardCard
-            title="Faturamento"
-            value={dados.caixaAtual?.toFixed(2)}
+            title="Caixa Atual (Mão)"
+            value={dados.saldoCaixa?.toFixed(2)}
+            unit="R$"
+            alertColor={dados.saldoCaixa >= 0 ? "#fff" : "#FF4757"}
+          />
+          <DashboardCard
+            title="Cofre (Lucro da Oficina)"
+            value={dados.lucroOperacional?.toFixed(2)}
+            unit="R$"
+            alertColor={corLucroOp}
+          />
+
+          {/* LINHA 2: Receitas vs Gastos Totais */}
+          <DashboardCard
+            title="Faturamento Bruto"
+            value={dados.faturamento?.toFixed(2)}
             unit="R$"
             alertColor={colors.primary}
           />
           <DashboardCard
-            title="Lucro Líquido"
-            value={dados.lucroLiquido?.toFixed(2)}
-            unit="R$"
-            alertColor={corLucro} // Fica vermelho se tiver prejuízo
-          />
-
-          {/* LINHA 2: Operacional */}
-          <DashboardCard
-            title="Gastos (Comb+Desp)"
-            value={dados.gastosTotais?.toFixed(2)}
+            title="Gastos Totais (Car+Pes)"
+            value={(dados.gastosCarro + dados.gastosPessoais)?.toFixed(2)}
             unit="R$"
             alertColor="#FF6B6B"
-          />
-          <DashboardCard
-            title="Horas Trabalhadas"
-            value={dados.horasTrabalhadasMes}
-            unit=""
           />
 
           {/* LINHA 3: Eficiência */}
@@ -100,53 +99,30 @@ export default function HomeScreen() {
         <Text style={{ color: 'white' }}>Carregando dados...</Text>
       )}
 
-      {/* ÁREA DE AÇÃO */}
+      {/* BOTÕES DE AÇÃO */}
       <View style={styles.actionsContainer}>
-
-        {/* BOTÃO 1: Turno */}
         {!turnoAbertoId ? (
-          <TouchableOpacity
-            style={[styles.actionButton, { backgroundColor: '#4CD137' }]}
-            onPress={() => router.push('/iniciar-dia')}
-            activeOpacity={0.7}
-          >
+          <TouchableOpacity style={[styles.actionButton, { backgroundColor: '#4CD137' }]} onPress={() => router.push('/iniciar-dia')} activeOpacity={0.7}>
             <Ionicons name="car-sport" size={24} color="black" style={{ marginRight: 10 }} />
             <Text style={styles.actionButtonText}>INICIAR TURNO</Text>
           </TouchableOpacity>
         ) : (
-          <TouchableOpacity
-            style={[styles.actionButton, { backgroundColor: '#FF4757' }]}
-            onPress={() => router.push('/fechar-dia')}
-            activeOpacity={0.7}
-          >
+          <TouchableOpacity style={[styles.actionButton, { backgroundColor: '#FF4757' }]} onPress={() => router.push('/fechar-dia')} activeOpacity={0.7}>
             <Ionicons name="stop-circle-outline" size={24} color="white" style={{ marginRight: 10 }} />
             <Text style={[styles.actionButtonText, { color: 'white' }]}>FINALIZAR TURNO</Text>
           </TouchableOpacity>
         )}
 
-        {/* BOTÕES SECUNDÁRIOS */}
         <View style={{ flexDirection: 'row', gap: 15 }}>
-
-          <TouchableOpacity
-            style={[styles.actionButton, styles.secondaryButton, { backgroundColor: colors.warning }]}
-            onPress={() => router.push('/abastecer')}
-            activeOpacity={0.7}
-          >
+          <TouchableOpacity style={[styles.actionButton, styles.secondaryButton, { backgroundColor: colors.warning }]} onPress={() => router.push('/abastecer')} activeOpacity={0.7}>
             <Ionicons name="color-fill" size={20} color="black" style={{ marginRight: 8 }} />
             <Text style={[styles.actionButtonText, { fontSize: 16 }]}>ABASTECER</Text>
           </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.actionButton, styles.secondaryButton, { backgroundColor: '#3498DB' }]}
-            onPress={() => router.push('/despesas')}
-            activeOpacity={0.7}
-          >
+          <TouchableOpacity style={[styles.actionButton, styles.secondaryButton, { backgroundColor: '#3498DB' }]} onPress={() => router.push('/despesas')} activeOpacity={0.7}>
             <Ionicons name="wallet" size={20} color="white" style={{ marginRight: 8 }} />
             <Text style={[styles.actionButtonText, { fontSize: 16, color: 'white' }]}>DESPESAS</Text>
           </TouchableOpacity>
-
         </View>
-
       </View>
     </ScrollView>
   );
@@ -157,33 +133,13 @@ const styles = StyleSheet.create({
   header: { marginTop: 40, marginBottom: 20 },
   greeting: { color: '#fff', fontSize: 28, fontWeight: 'bold' },
   subGreeting: { color: '#aaa', fontSize: 16 },
-
   goalContainer: { marginTop: 15 },
   goalText: { color: '#aaa', fontSize: 12, fontWeight: 'bold' },
   progressBarBackground: { height: 8, backgroundColor: '#333', borderRadius: 4, marginTop: 5 },
   progressBarFill: { height: 8, backgroundColor: '#4CD137', borderRadius: 4 },
-
   grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' },
-
   actionsContainer: { marginTop: 20, gap: 15 },
-
-  actionButton: {
-    flexDirection: 'row',
-    justifyContent: 'center',
-    padding: 18,
-    borderRadius: 12,
-    alignItems: 'center',
-    elevation: 5,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.25,
-    shadowRadius: 3.84,
-  },
-
-  secondaryButton: {
-    flex: 1,
-    padding: 15,
-  },
-
+  actionButton: { flexDirection: 'row', justifyContent: 'center', padding: 18, borderRadius: 12, alignItems: 'center', elevation: 5 },
+  secondaryButton: { flex: 1, padding: 15 },
   actionButtonText: { color: '#000', fontSize: 18, fontWeight: 'bold', textTransform: 'uppercase' }
 });

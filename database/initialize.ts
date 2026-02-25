@@ -6,7 +6,7 @@ export async function initializeDatabase() {
   await db.execAsync(`
     PRAGMA journal_mode = WAL;
 
-    -- TABELAS JÁ EXISTENTES (Mantidas)
+    -- TABELAS (Estrutura Base)
     CREATE TABLE IF NOT EXISTS shifts (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       start_time TEXT NOT NULL,
@@ -42,7 +42,8 @@ export async function initializeDatabase() {
       category TEXT NOT NULL,
       description TEXT,
       amount REAL NOT NULL,
-      date TEXT NOT NULL
+      date TEXT NOT NULL,
+      is_personal BOOLEAN DEFAULT 0  -- Nova Coluna: 0=Empresa, 1=Pessoal
     );
 
     CREATE TABLE IF NOT EXISTS settings (
@@ -50,24 +51,34 @@ export async function initializeDatabase() {
       value TEXT
     );
 
-    -- 👇 NOVA TABELA: Lembretes de Manutenção
     CREATE TABLE IF NOT EXISTS maintenance_reminders (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
-      title TEXT NOT NULL,       -- Ex: Troca de Óleo
-      last_km INTEGER NOT NULL,  -- Ex: Fiz com 50.000
-      interval_km INTEGER NOT NULL -- Ex: Fazer a cada 10.000
+      title TEXT NOT NULL,
+      last_km INTEGER NOT NULL,
+      interval_km INTEGER NOT NULL,
+      notes TEXT DEFAULT '' -- Nova Coluna: Marca do óleo, modelo da peça, etc.
     );
 
     -- Insere configurações padrão
     INSERT OR IGNORE INTO settings (key, value) VALUES ('meta_mensal', '3000');
     INSERT OR IGNORE INTO settings (key, value) VALUES ('consumo_estimado', '10.0');
 
-    -- Insere lembretes padrão se a tabela estiver vazia
+    -- Insere lembretes padrão
     INSERT OR IGNORE INTO maintenance_reminders (id, title, last_km, interval_km) VALUES 
     (1, 'Troca de Óleo e Filtro', 0, 10000),
     (2, 'Rodízio de Pneus', 0, 10000),
     (3, 'Correia Dentada', 0, 50000);
   `);
 
-  console.log("⚙️ Banco de Dados Atualizado com Manutenção!");
+  // --- MIGRAÇÃO DE DADOS (Para não perder o que você já tem) ---
+  // Tenta adicionar as colunas novas caso o banco já exista sem elas
+  try {
+    await db.execAsync("ALTER TABLE expenses ADD COLUMN is_personal BOOLEAN DEFAULT 0;");
+  } catch (e) { /* Coluna já existe, ignora */ }
+
+  try {
+    await db.execAsync("ALTER TABLE maintenance_reminders ADD COLUMN notes TEXT DEFAULT '';");
+  } catch (e) { /* Coluna já existe, ignora */ }
+
+  console.log("⚙️ Banco de Dados Atualizado (v2)!");
 }
