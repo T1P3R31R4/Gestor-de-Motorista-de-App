@@ -11,37 +11,61 @@ interface Despesa {
   description: string;
   amount: number;
   date: string;
-  is_personal: boolean; // Novo campo
+  is_personal: boolean;
 }
 
-// Adicionamos 'Aluguel' na lista
 const CATEGORIAS = ['Manutenção', 'Aluguel', 'Alimentação', 'Seguro/Impostos', 'Limpeza', 'Outros'];
 
 export default function DespesasScreen() {
-  const { atualizarDados } = useData(); // Para atualizar o dashboard ao salvar
+  const { atualizarDados } = useData();
   const [valor, setValor] = useState('');
   const [descricao, setDescricao] = useState('');
   const [categoriaSelecionada, setCategoriaSelecionada] = useState(CATEGORIAS[0]);
   const [historico, setHistorico] = useState<Despesa[]>([]);
   const [loading, setLoading] = useState(false);
 
-  // Novo Estado: Define se é gasto pessoal
+  // Estado para saber se é pessoal ou empresa
   const [isPersonal, setIsPersonal] = useState(false);
 
-  const carregarDespesas = async () => {
-    const db = await SQLite.openDatabaseAsync('uberlucrativo.db');
-    // Traz o campo is_personal do banco
-    const result = await db.getAllAsync<any>(
-      'SELECT * FROM expenses ORDER BY date DESC'
-    );
-    // Converte 0/1 para boolean
-    setHistorico(result.map(r => ({ ...r, is_personal: r.is_personal === 1 })));
+  // --- NOVO: FILTRO DE DATA 📅 ---
+  const [dataFiltro, setDataFiltro] = useState(new Date());
+
+  const getMesSQL = (date: Date) => {
+    return `${date.getFullYear()}-${(date.getMonth() + 1).toString().padStart(2, '0')}`;
   };
 
+  const getMesFormatado = (date: Date) => {
+    return date.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
+  };
+
+  const mudarMes = (direcao: number) => {
+    const novaData = new Date(dataFiltro);
+    novaData.setMonth(novaData.getMonth() + direcao);
+    setDataFiltro(novaData);
+  };
+
+  const carregarDespesas = async () => {
+    try {
+      const db = await SQLite.openDatabaseAsync('uberlucrativo.db');
+      const mesAlvo = getMesSQL(dataFiltro);
+
+      // Agora filtramos por mês!
+      const result = await db.getAllAsync<any>(
+        'SELECT * FROM expenses WHERE strftime("%Y-%m", date) = ? ORDER BY date DESC',
+        [mesAlvo]
+      );
+
+      setHistorico(result.map(r => ({ ...r, is_personal: r.is_personal === 1 })));
+    } catch (error) {
+      console.error(error);
+    }
+  };
+
+  // Recarrega sempre que mudar a data
   useFocusEffect(
     useCallback(() => {
       carregarDespesas();
-    }, [])
+    }, [dataFiltro])
   );
 
   const handleSalvar = async () => {
@@ -55,7 +79,6 @@ export default function DespesasScreen() {
       const db = await SQLite.openDatabaseAsync('uberlucrativo.db');
       const valorNum = parseFloat(valor.replace(',', '.'));
 
-      // Salva no banco com a flag de pessoal (1) ou empresa (0)
       await db.runAsync(
         'INSERT INTO expenses (category, description, amount, date, is_personal) VALUES (?, ?, ?, ?, ?)',
         [categoriaSelecionada, descricao, valorNum, new Date().toISOString(), isPersonal ? 1 : 0]
@@ -63,11 +86,20 @@ export default function DespesasScreen() {
 
       setValor('');
       setDescricao('');
-      setIsPersonal(false); // Reseta para empresa (padrão)
-      await carregarDespesas();
-      await atualizarDados(); // Atualiza o saldo lá no Dashboard
+      setIsPersonal(false);
 
-      Alert.alert("Sucesso", "Despesa registrada!");
+      // Se estivermos vendo o mês atual, recarrega a lista para mostrar o novo item
+      const mesAtual = getMesSQL(new Date());
+      const mesFiltro = getMesSQL(dataFiltro);
+
+      if (mesAtual === mesFiltro) {
+        await carregarDespesas();
+      } else {
+        // Se estiver vendo mês passado e adicionar algo hoje, avisa que salvou
+        Alert.alert("Salvo!", "Despesa registrada no mês atual.");
+      }
+
+      await atualizarDados();
     } catch (error) {
       console.error(error);
       Alert.alert("Erro", "Falha ao salvar despesa.");
@@ -93,7 +125,6 @@ export default function DespesasScreen() {
   };
 
   const renderItem = ({ item }: { item: Despesa }) => {
-    // Ícone muda se for pessoal
     const iconColor = item.is_personal ? '#FFA502' : '#FF4757';
     let iconName: any = 'wallet';
 
@@ -109,7 +140,6 @@ export default function DespesasScreen() {
         <View style={{ flex: 1, marginLeft: 10 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center' }}>
             <Text style={styles.cardTitle}>{item.category}</Text>
-            {/* Tagzinha indicando se é Pessoal */}
             {item.is_personal && (
               <View style={styles.badgePessoal}>
                 <Text style={styles.badgePessoalText}>Pessoal</Text>
@@ -131,90 +161,107 @@ export default function DespesasScreen() {
 
   return (
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.container}>
-      <View style={styles.header}>
-        <Text style={styles.title}>Despesas</Text>
-        <Text style={styles.subtitle}>Registre manutenções e custos extras</Text>
-      </View>
 
-      <View style={styles.form}>
-        {/* Seletor de Categorias */}
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.catScroll}>
-          {CATEGORIAS.map(cat => (
-            <TouchableOpacity
-              key={cat}
-              style={[styles.catBadge, categoriaSelecionada === cat && styles.catBadgeActive]}
-              onPress={() => setCategoriaSelecionada(cat)}
-            >
-              <Text style={[styles.catText, categoriaSelecionada === cat && styles.catTextActive]}>{cat}</Text>
+      {/* ScrollView envolve o topo para telas pequenas */}
+      <View style={{ flex: 1 }}>
+        <View style={styles.header}>
+          <Text style={styles.title}>Despesas</Text>
+          <Text style={styles.subtitle}>Registre manutenções e custos extras</Text>
+        </View>
+
+        {/* FORMULÁRIO (FIXO NO TOPO) */}
+        <View style={styles.form}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.catScroll}>
+            {CATEGORIAS.map(cat => (
+              <TouchableOpacity
+                key={cat}
+                style={[styles.catBadge, categoriaSelecionada === cat && styles.catBadgeActive]}
+                onPress={() => setCategoriaSelecionada(cat)}
+              >
+                <Text style={[styles.catText, categoriaSelecionada === cat && styles.catTextActive]}>{cat}</Text>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+
+          <View style={styles.row}>
+            <View style={{ flex: 1, marginRight: 10 }}>
+              <Text style={styles.label}>Valor (R$)</Text>
+              <TextInput
+                style={styles.input}
+                value={valor}
+                onChangeText={setValor}
+                keyboardType="numeric"
+                placeholder="0,00"
+                placeholderTextColor="#555"
+              />
+            </View>
+            <View style={{ flex: 2 }}>
+              <Text style={styles.label}>Descrição (Opcional)</Text>
+              <TextInput
+                style={styles.input}
+                value={descricao}
+                onChangeText={setDescricao}
+                placeholder="Ex: Troca de óleo"
+                placeholderTextColor="#555"
+              />
+            </View>
+          </View>
+
+          <View style={styles.switchContainer}>
+            <View>
+              <Text style={styles.switchLabel}>É uma despesa pessoal?</Text>
+              <Text style={styles.switchSubLabel}>
+                {isPersonal ? "Sim (Desconta do seu bolso)" : "Não (Desconta do lucro do carro)"}
+              </Text>
+            </View>
+            <Switch
+              trackColor={{ false: "#333", true: "#FFA502" }}
+              thumbColor={isPersonal ? "#fff" : "#f4f3f4"}
+              onValueChange={() => setIsPersonal(prev => !prev)}
+              value={isPersonal}
+            />
+          </View>
+
+          <TouchableOpacity style={styles.button} onPress={handleSalvar} disabled={loading}>
+            <Text style={styles.buttonText}>{loading ? "SALVANDO..." : "ADICIONAR DESPESA"}</Text>
+          </TouchableOpacity>
+        </View>
+
+        {/* TÍTULO + FILTRO DE MÊS */}
+        <View style={styles.historyHeader}>
+          <Text style={styles.sectionTitle}>Histórico</Text>
+
+          <View style={styles.monthSelector}>
+            <TouchableOpacity onPress={() => mudarMes(-1)} style={styles.navButton}>
+              <Ionicons name="chevron-back" size={20} color="#fff" />
             </TouchableOpacity>
-          ))}
-        </ScrollView>
-
-        <View style={styles.row}>
-          <View style={{ flex: 1, marginRight: 10 }}>
-            <Text style={styles.label}>Valor (R$)</Text>
-            <TextInput
-              style={styles.input}
-              value={valor}
-              onChangeText={setValor}
-              keyboardType="numeric"
-              placeholder="0,00"
-              placeholderTextColor="#555"
-            />
-          </View>
-          <View style={{ flex: 2 }}>
-            <Text style={styles.label}>Descrição (Opcional)</Text>
-            <TextInput
-              style={styles.input}
-              value={descricao}
-              onChangeText={setDescricao}
-              placeholder="Ex: Troca de óleo"
-              placeholderTextColor="#555"
-            />
+            <Text style={styles.monthLabel}>{getMesFormatado(dataFiltro)}</Text>
+            <TouchableOpacity onPress={() => mudarMes(1)} style={styles.navButton}>
+              <Ionicons name="chevron-forward" size={20} color="#fff" />
+            </TouchableOpacity>
           </View>
         </View>
 
-        {/* SWICTH: Pessoal ou Empresa */}
-        <View style={styles.switchContainer}>
-          <View>
-            <Text style={styles.switchLabel}>É uma despesa pessoal?</Text>
-            <Text style={styles.switchSubLabel}>
-              {isPersonal ? "Sim (Desconta do seu bolso)" : "Não (Desconta do lucro do carro)"}
-            </Text>
-          </View>
-          <Switch
-            trackColor={{ false: "#333", true: "#FFA502" }}
-            thumbColor={isPersonal ? "#fff" : "#f4f3f4"}
-            onValueChange={() => setIsPersonal(prev => !prev)}
-            value={isPersonal}
-          />
-        </View>
-
-        <TouchableOpacity style={styles.button} onPress={handleSalvar} disabled={loading}>
-          <Text style={styles.buttonText}>{loading ? "SALVANDO..." : "ADICIONAR DESPESA"}</Text>
-        </TouchableOpacity>
+        {/* LISTA DE GASTOS */}
+        <FlatList
+          data={historico}
+          keyExtractor={item => item.id.toString()}
+          renderItem={renderItem}
+          contentContainerStyle={{ paddingBottom: 20 }}
+          ListEmptyComponent={<Text style={styles.emptyText}>Nenhuma despesa em {getMesFormatado(dataFiltro)}.</Text>}
+        />
       </View>
-
-      <Text style={styles.sectionTitle}>Histórico de Gastos</Text>
-
-      <FlatList
-        data={historico}
-        keyExtractor={item => item.id.toString()}
-        renderItem={renderItem}
-        contentContainerStyle={{ paddingBottom: 20 }}
-        ListEmptyComponent={<Text style={styles.emptyText}>Nenhuma despesa registrada.</Text>}
-      />
     </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#121212', padding: 20 },
-  header: { marginTop: 10, marginBottom: 20 },
+  header: { marginTop: 10, marginBottom: 15 },
   title: { fontSize: 28, fontWeight: 'bold', color: '#fff' },
   subtitle: { fontSize: 14, color: '#aaa' },
 
-  form: { marginBottom: 20 },
+  form: { marginBottom: 10 },
   catScroll: { marginBottom: 15, flexDirection: 'row' },
   catBadge: { paddingHorizontal: 15, paddingVertical: 8, borderRadius: 20, backgroundColor: '#333', marginRight: 10, borderWidth: 1, borderColor: '#444' },
   catBadgeActive: { backgroundColor: '#FF4757', borderColor: '#FF4757' },
@@ -225,7 +272,6 @@ const styles = StyleSheet.create({
   label: { color: '#aaa', marginBottom: 5, fontSize: 12 },
   input: { backgroundColor: '#1E1E1E', color: '#fff', borderRadius: 8, padding: 12, borderWidth: 1, borderColor: '#333', fontSize: 16 },
 
-  // Estilo do Switch
   switchContainer: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#1E1E1E', padding: 15, borderRadius: 8, marginBottom: 15, borderWidth: 1, borderColor: '#333' },
   switchLabel: { color: '#fff', fontWeight: 'bold', fontSize: 16 },
   switchSubLabel: { color: '#aaa', fontSize: 12 },
@@ -233,7 +279,13 @@ const styles = StyleSheet.create({
   button: { backgroundColor: '#FF4757', padding: 15, borderRadius: 8, alignItems: 'center' },
   buttonText: { color: '#fff', fontWeight: 'bold' },
 
-  sectionTitle: { color: '#fff', fontSize: 18, fontWeight: 'bold', marginBottom: 10, marginTop: 10 },
+  // History Header com Filtro
+  historyHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10, marginBottom: 10 },
+  sectionTitle: { color: '#fff', fontSize: 18, fontWeight: 'bold' },
+
+  monthSelector: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#333', borderRadius: 20, paddingHorizontal: 8, paddingVertical: 4 },
+  monthLabel: { color: '#fff', marginHorizontal: 8, fontWeight: 'bold', fontSize: 12, textTransform: 'capitalize' },
+  navButton: { padding: 4 },
 
   card: { backgroundColor: '#1E1E1E', padding: 15, borderRadius: 10, marginBottom: 10, flexDirection: 'row', alignItems: 'center' },
   iconBox: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
