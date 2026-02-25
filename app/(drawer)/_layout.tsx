@@ -63,6 +63,17 @@ export default function DrawerLayout() {
             ),
           }}
         />
+        {/* Item 5: Despesas */}
+        <Drawer.Screen
+          name="despesas"
+          options={{
+            drawerLabel: 'Despesas',
+            headerTitle: 'Minhas Despesas',
+            drawerIcon: ({ color, size }) => (
+              <Ionicons name="wallet-outline" size={size} color={color} />
+            ),
+          }}
+        />
 
         {/* Escondendo arquivos que não devem aparecer no menu (como o explore antigo) */}
         <Drawer.Screen

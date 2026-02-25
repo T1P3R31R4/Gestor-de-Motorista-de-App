@@ -3,22 +3,24 @@ import * as SQLite from 'expo-sqlite';
 import React, { createContext, ReactNode, useCallback, useContext, useState } from 'react';
 
 interface DadosVeiculo {
-  caixaAtual: number;
+  caixaAtual: number;        // Receita Bruta
+  lucroLiquido: number;      // Receita - Custos (Novo!)
+  gastosTotais: number;      // Combustível + Despesas (Novo!)
   kmAtual: number;
-  consumoMedio: number;      // Média Real (calculada)
-  consumoEstimado: number;   // Média Estimada (configurada)
+  consumoMedio: number;
+  consumoEstimado: number;
   precoGasolinaMedio: number;
   horasTrabalhadasMes: string;
-  metaMensal: number;        // Nova Meta
+  metaMensal: number;
 }
 
 interface DataContextProps {
   dados: DadosVeiculo;
   turnoAbertoId: number | null;
   atualizarDados: () => Promise<void>;
-  salvarConfiguracoes: (meta: number, consumo: number) => Promise<void>; // Nova Função
+  salvarConfiguracoes: (meta: number, consumo: number) => Promise<void>;
   getCustoPorKm: () => string;
-  resetarBancoDeDados: () => Promise<void>; // Função de Emergência
+  resetarBancoDeDados: () => Promise<void>;
 }
 
 export const DataContext = createContext<DataContextProps>({} as DataContextProps);
@@ -26,21 +28,20 @@ export const DataContext = createContext<DataContextProps>({} as DataContextProp
 export function DataProvider({ children }: { children: ReactNode }) {
   const [dados, setDados] = useState<DadosVeiculo>({
     caixaAtual: 0,
+    lucroLiquido: 0,
+    gastosTotais: 0,
     kmAtual: 0,
     consumoMedio: 0,
-    consumoEstimado: 10.0, // Valor padrão
+    consumoEstimado: 10.0,
     precoGasolinaMedio: 0,
     horasTrabalhadasMes: "0h 00m",
-    metaMensal: 3000,      // Valor padrão
+    metaMensal: 3000,
   });
 
   const [turnoAbertoId, setTurnoAbertoId] = useState<number | null>(null);
 
-  // Calcula o Custo usando o Real ou o Estimado
   const getCustoPorKm = () => {
-    // Usa o Consumo Real se existir (> 0), senão usa o Estimado
     const consumoEfetivo = dados.consumoMedio > 0 ? dados.consumoMedio : dados.consumoEstimado;
-    
     if (consumoEfetivo === 0 || dados.precoGasolinaMedio === 0) return "0.00";
     return (dados.precoGasolinaMedio / consumoEfetivo).toFixed(2);
   };
@@ -50,7 +51,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       const db = await SQLite.openDatabaseAsync('uberlucrativo.db');
       await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['meta_mensal', meta.toString()]);
       await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['consumo_estimado', consumo.toString()]);
-      await atualizarDados(); // Recarrega para aplicar na hora
+      await atualizarDados();
     } catch (error) {
       console.error("Erro ao salvar config:", error);
     }
@@ -64,7 +65,6 @@ export function DataProvider({ children }: { children: ReactNode }) {
         DELETE FROM shifts;
         DELETE FROM fuel_logs;
         DELETE FROM expenses;
-        -- Mantém as configurações
       `);
       await atualizarDados();
     } catch (error) {
@@ -79,19 +79,44 @@ export function DataProvider({ children }: { children: ReactNode }) {
       // 1. Configurações
       const settingsResult = await db.getAllAsync<{ key: string, value: string }>('SELECT key, value FROM settings');
       const settingsMap = settingsResult.reduce((acc, curr) => ({ ...acc, [curr.key]: curr.value }), {} as any);
-      
       const metaMensal = parseFloat(settingsMap['meta_mensal'] || '3000');
       const consumoEstimado = parseFloat(settingsMap['consumo_estimado'] || '10.0');
 
-      // 2. Turno, Caixa, Km, Preço (Igual antes)
+      // 2. Dados Básicos
       const turnoResult = await db.getAllAsync<{ id: number }>('SELECT id FROM shifts WHERE end_time IS NULL ORDER BY id DESC LIMIT 1');
       setTurnoAbertoId(turnoResult.length > 0 ? turnoResult[0].id : null);
 
-      const caixaResult = await db.getAllAsync<{ total: number }>(`SELECT SUM(amount) as total FROM rides WHERE strftime('%Y-%m', timestamp) = strftime('%Y-%m', 'now')`);
       const kmResult = await db.getAllAsync<{ max_km: number }>('SELECT MAX(MAX(start_km), MAX(COALESCE(end_km, 0))) as max_km FROM shifts');
       const combResult = await db.getAllAsync<{ preco: number }>('SELECT price_per_liter as preco FROM fuel_logs ORDER BY id DESC LIMIT 1');
 
-      // 3. Consumo Real
+      // 3. FINANÇAS DO MÊS (O Coração do Lucro) 💰
+      
+      // A. Receita (Corridas)
+      const caixaResult = await db.getAllAsync<{ total: number }>(`
+        SELECT SUM(amount) as total FROM rides 
+        WHERE strftime('%Y-%m', timestamp) = strftime('%Y-%m', 'now')
+      `);
+      const receitaBruta = caixaResult[0]?.total || 0;
+
+      // B. Custos Variáveis (Combustível pago no mês)
+      const fuelResult = await db.getAllAsync<{ total: number }>(`
+        SELECT SUM(total_paid) as total FROM fuel_logs 
+        WHERE strftime('%Y-%m', date) = strftime('%Y-%m', 'now')
+      `);
+      const custoCombustivel = fuelResult[0]?.total || 0;
+
+      // C. Despesas Extras (Manutenção, Alimentação, etc.)
+      const expensesResult = await db.getAllAsync<{ total: number }>(`
+        SELECT SUM(amount) as total FROM expenses 
+        WHERE strftime('%Y-%m', date) = strftime('%Y-%m', 'now')
+      `);
+      const custoExtras = expensesResult[0]?.total || 0;
+
+      // D. Cálculo Final
+      const gastosTotais = custoCombustivel + custoExtras;
+      const lucroLiquido = receitaBruta - gastosTotais;
+
+      // 4. Consumo Real
       const tanquesCheios = await db.getAllAsync<{ id: number; current_km: number }>(`SELECT id, current_km FROM fuel_logs WHERE is_full_tank = 1 ORDER BY current_km DESC LIMIT 2`);
       let consumoCalculado = 0;
       if (tanquesCheios.length >= 2) {
@@ -101,17 +126,19 @@ export function DataProvider({ children }: { children: ReactNode }) {
         if (litros > 0) consumoCalculado = parseFloat((dist / litros).toFixed(1));
       }
 
-      // 4. Horas
+      // 5. Horas
       const horasResult = await db.getAllAsync<{ total: number }>(`SELECT SUM((julianday(end_time) - julianday(start_time)) * 24) as total FROM shifts WHERE strftime('%Y-%m', start_time) = strftime('%Y-%m', 'now') AND end_time IS NOT NULL`);
       const totalH = horasResult[0]?.total || 0;
       const h = Math.floor(totalH);
       const m = Math.round((totalH - h) * 60);
 
       setDados({
-        caixaAtual: caixaResult[0]?.total || 0,
+        caixaAtual: receitaBruta,
+        lucroLiquido: lucroLiquido, // <--- Aqui está o valor mágico
+        gastosTotais: gastosTotais,
         kmAtual: kmResult[0]?.max_km || 0,
         consumoMedio: consumoCalculado,
-        consumoEstimado: consumoEstimado, // Guardamos o estimado
+        consumoEstimado: consumoEstimado,
         precoGasolinaMedio: combResult[0]?.preco || 0,
         horasTrabalhadasMes: `${h}h ${m.toString().padStart(2, '0')}m`,
         metaMensal: metaMensal
