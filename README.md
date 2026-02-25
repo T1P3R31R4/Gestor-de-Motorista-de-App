@@ -1,50 +1,55 @@
-# Welcome to your Expo app 👋
+# 🚗 Gestor de Motorista (Uber Lucrativo)
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+> **Transforme suas corridas em um negócio rentável.**
 
-## Get started
+## 📖 Sobre o Projeto
 
-1. Install dependencies
+Este aplicativo foi desenvolvido com um objetivo claro: profissionalizar a gestão financeira de **Motoristas de Aplicativo** (Uber, 99, Indriver).
 
-   ```bash
-   npm install
-   ```
+A maior dor da categoria hoje não é a falta de corridas, mas a falta de clareza sobre os custos. Muitos motoristas trabalham horas a fio sem saber se estão tendo lucro real ou apenas "trocando dinheiro" com o posto de gasolina.
 
-2. Start the app
+O **Gestor de Motorista** resolve isso entregando métricas de empresas (Custo por Km, Lucro por Hora, Margem Líquida) em uma interface simples e direta.
 
-   ```bash
-   npx expo start
-   ```
+## 📘 O Método (E-Book & Ferramenta)
 
-In the output, you'll find options to open the app in a
+Este software não é apenas um "bloco de notas". Ele é a ferramenta prática de uma metodologia que desenvolvi.
 
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
+Criei um **E-Book Exclusivo** focado em ensinar motoristas a enxergarem sua atividade como uma **Empresa de Transporte**. O App serve para aplicar no dia a dia os conceitos ensinados no livro:
+* Precificação correta da corrida.
+* Gestão de custos variáveis (Combustível/Manutenção).
+* Definição e acompanhamento de Metas Financeiras.
 
-You can start developing by editing the files inside the **app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
+## 🚀 Funcionalidades Atuais
 
-## Get a fresh project
+* **Dashboard Executivo:** Visão em tempo real do Caixa, Horas Trabalhadas e Progresso da Meta Mensal.
+* **Cálculo de Custo Real:** Algoritmo que cruza o preço do combustível com a média de consumo para gerar o custo exato por Km rodado.
+* **Gestão de Abastecimento Inteligente:** Utiliza a lógica de "Tanque Cheio a Tanque Cheio" para calcular a média de consumo (Km/L) com precisão matemática.
+* **Relatórios Visuais:** Gráficos interativos (Pie Charts) detalhando a distribuição de receita entre as plataformas (Uber vs 99).
+* **Offline First:** Banco de dados local. O app funciona 100% sem internet, garantindo velocidade e privacidade.
 
-When you're ready, run:
+## 🛠️ Tecnologias Utilizadas
 
-```bash
-npm run reset-project
-```
+O projeto foi construído utilizando as tecnologias mais modernas e performáticas do mercado mobile:
 
-This command will move the starter code to the **app-example** directory and create a blank **app** directory where you can start developing.
+* **Linguagem:** [TypeScript](https://www.typescriptlang.org/) (Para robustez e segurança de código)
+* **Framework:** [React Native](https://reactnative.dev/) com [Expo](https://expo.dev/)
+* **Banco de Dados:** SQLite (Via `expo-sqlite`)
+* **Navegação:** Expo Router (File-based routing)
+* **Visualização de Dados:** React Native Gifted Charts
+* **Gerenciamento de Estado:** React Context API
 
-## Learn more
+## 🔜 Roadmap (Próximos Passos)
 
-To learn more about developing your project with Expo, look at the following resources:
+Estamos constantemente evoluindo. As próximas atualizações incluirão:
+- [ ] Backup de dados em Nuvem.
+- [ ] Exportação de relatórios mensais em PDF/Excel.
+- [ ] Módulo de manutenção preventiva do veículo.
 
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
+## 📱 Contato & Redes Sociais
 
-## Join the community
+Quer saber mais sobre o projeto, acompanhar o desenvolvimento ou adquirir o E-Book?
 
-Join our community of developers creating universal apps.
+📷 **Siga no Instagram:** [@t1p3r31r4](https://www.instagram.com/t1p3r31r4/)
 
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+---
+Desenvolvido com 💻 e ☕ por **Tiago Jesus Pereira**.
