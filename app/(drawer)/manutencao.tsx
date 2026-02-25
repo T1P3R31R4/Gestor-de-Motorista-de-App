@@ -19,17 +19,15 @@ export default function ManutencaoScreen() {
   const [lembretes, setLembretes] = useState<Lembrete[]>([]);
   const [loading, setLoading] = useState(false);
 
-  // Modal States
   const [modalVisible, setModalVisible] = useState(false);
   const [selectedItem, setSelectedItem] = useState<Lembrete | null>(null);
   const [custo, setCusto] = useState('');
   const [kmRealizado, setKmRealizado] = useState('');
-  const [intervaloNovo, setIntervaloNovo] = useState(''); // Quantos Km dura esse novo óleo/peça?
-  const [detalhes, setDetalhes] = useState(''); // Qual a marca/modelo?
+  const [intervaloNovo, setIntervaloNovo] = useState('');
+  const [detalhes, setDetalhes] = useState('');
 
   const carregarLembretes = async () => {
     const db = await SQLite.openDatabaseAsync('uberlucrativo.db');
-    // Busca incluindo a coluna notes (se nao existir ainda, o banco inicialize cuida ou pode dar undefined, tratamos no render)
     const result = await db.getAllAsync<Lembrete>('SELECT * FROM maintenance_reminders');
     setLembretes(result);
   };
@@ -45,8 +43,8 @@ export default function ManutencaoScreen() {
     setSelectedItem(item);
     setCusto('');
     setKmRealizado(dados.kmAtual.toString());
-    setIntervaloNovo(item.interval_km.toString()); // Sugere manter o mesmo intervalo
-    setDetalhes(item.notes || ''); // Traz a marca usada da última vez para lembrar o motorista
+    setIntervaloNovo(item.interval_km.toString());
+    setDetalhes(item.notes || '');
     setModalVisible(true);
   };
 
@@ -63,13 +61,11 @@ export default function ManutencaoScreen() {
       const custoNum = parseFloat(custo.replace(',', '.'));
       const intervaloNum = parseInt(intervaloNovo);
 
-      // 1. Atualiza o Lembrete (Reseta Km, Atualiza Intervalo e Notas)
       await db.runAsync(
         'UPDATE maintenance_reminders SET last_km = ?, interval_km = ?, notes = ? WHERE id = ?',
         [kmNum, intervaloNum, detalhes, selectedItem.id]
       );
 
-      // 2. Lança como Despesa no Financeiro (Sempre como "Carro/Empresa")
       await db.runAsync(
         'INSERT INTO expenses (category, description, amount, date, is_personal) VALUES (?, ?, ?, ?, ?)',
         ['Manutenção', `Manutenção: ${selectedItem.title} (${detalhes})`, custoNum, new Date().toISOString(), 0]
@@ -93,11 +89,11 @@ export default function ManutencaoScreen() {
     const faltaKm = proximaTroca - dados.kmAtual;
     const progresso = Math.min(100, Math.max(0, ((dados.kmAtual - item.last_km) / item.interval_km) * 100));
 
-    let corBarra = '#4CD137'; // Verde
+    let corBarra = '#4CD137';
     let statusText = 'Em dia';
 
     if (faltaKm <= 0) {
-      corBarra = '#FF4757'; // Vermelho
+      corBarra = '#FF4757';
       statusText = `VENCIDO há ${Math.abs(faltaKm)} Km!`;
     } else if (faltaKm < 1000) {
       corBarra = colors.warning;
@@ -111,7 +107,6 @@ export default function ManutencaoScreen() {
         <View style={styles.cardHeader}>
           <View style={{ flex: 1 }}>
             <Text style={styles.cardTitle}>{item.title}</Text>
-            {/* Mostra a marca/detalhe salvo para o motorista lembrar */}
             {item.notes ? <Text style={styles.cardDetail}>Usando: {item.notes}</Text> : null}
           </View>
           <TouchableOpacity style={styles.btnAction} onPress={() => abrirModal(item)}>
@@ -162,7 +157,6 @@ export default function ManutencaoScreen() {
             <Text style={styles.label}>Km no momento da troca</Text>
             <TextInput style={styles.input} value={kmRealizado} onChangeText={setKmRealizado} keyboardType="numeric" />
 
-            {/* NOVOS CAMPOS INTELIGENTES */}
             <Text style={styles.label}>Durabilidade (Km da peça/óleo novo)</Text>
             <Text style={styles.helperText}>Ex: Óleo sintético dura 10000, Mineral dura 5000</Text>
             <TextInput style={styles.input} value={intervaloNovo} onChangeText={setIntervaloNovo} keyboardType="numeric" />
@@ -208,7 +202,6 @@ const styles = StyleSheet.create({
   statusText: { fontWeight: 'bold', fontSize: 14 },
   metaText: { color: '#666', fontSize: 12 },
 
-  // Modal
   modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.8)', justifyContent: 'center', padding: 20 },
   modalContent: { backgroundColor: '#1E1E1E', borderRadius: 16, padding: 25 },
   modalTitle: { color: '#fff', fontSize: 22, fontWeight: 'bold', textAlign: 'center' },

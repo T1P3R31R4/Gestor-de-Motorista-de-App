@@ -5,12 +5,11 @@ import * as SQLite from 'expo-sqlite';
 import React, { useEffect, useState } from 'react';
 import { Alert, KeyboardAvoidingView, Modal, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 
-// Agora o ganho tem quantidade de viagens também
 interface Ganho {
   id: string;
   plataforma: string;
   valor: string;
-  quantidade: string; // Novo campo
+  quantidade: string;
 }
 
 const PLATAFORMAS = ['Uber', '99', 'Indriver', 'Particular', 'Outros'];
@@ -62,7 +61,6 @@ export default function FecharDiaScreen() {
     if (!kmFinal) return Alert.alert("Erro", "Informe a quilometragem final.");
     if (parseInt(kmFinal) < kmInicial) return Alert.alert("Erro", "Km final menor que inicial.");
 
-    // Validação extra: Se preencheu valor, tem que preencher quantidade
     const temErro = ganhos.some(g => (g.valor && !g.quantidade) || (!g.valor && g.quantidade));
     if (temErro) return Alert.alert("Atenção", "Preencha o valor E a quantidade de viagens para cada app.");
 
@@ -89,10 +87,9 @@ export default function FecharDiaScreen() {
 
       for (const ganho of ganhos) {
         const valorFormatado = parseFloat(ganho.valor.replace(',', '.'));
-        const qtdFormatada = parseInt(ganho.quantidade) || 1; // Se não informar, assume 1
+        const qtdFormatada = parseInt(ganho.quantidade) || 1;
 
         if (valorFormatado > 0) {
-          // Agora salvamos também o ride_count
           await db.runAsync(
             'INSERT INTO rides (shift_id, platform, amount, ride_count, timestamp) VALUES (?, ?, ?, ?, ?)',
             [turnoAbertoId, ganho.plataforma, valorFormatado, qtdFormatada, dataHoraFim]
@@ -149,7 +146,6 @@ export default function FecharDiaScreen() {
 
           {ganhos.map((ganho) => (
             <View key={ganho.id} style={styles.ganhoItem}>
-              {/* Nome do App */}
               <View style={styles.rowHeaderApp}>
                 <View style={styles.ganhoIcon}>
                   <Text style={styles.ganhoIconText}>{ganho.plataforma[0]}</Text>
@@ -160,9 +156,7 @@ export default function FecharDiaScreen() {
                 </TouchableOpacity>
               </View>
 
-              {/* Inputs lado a lado */}
               <View style={styles.rowInputsApp}>
-                {/* Input Valor */}
                 <View style={styles.inputWrapper}>
                   <Text style={styles.inputLabel}>Valor (R$)</Text>
                   <TextInput
@@ -175,7 +169,6 @@ export default function FecharDiaScreen() {
                   />
                 </View>
 
-                {/* Input Quantidade */}
                 <View style={styles.inputWrapper}>
                   <Text style={styles.inputLabel}>Qtd. Viagens</Text>
                   <TextInput
@@ -248,7 +241,6 @@ const styles = StyleSheet.create({
   inputKm: { backgroundColor: '#333', color: '#fff', borderRadius: 8, padding: 10, fontSize: 20, fontWeight: 'bold', borderWidth: 1, borderColor: '#444' },
   resultText: { color: '#aaa', fontSize: 14, marginTop: 10, textAlign: 'right' },
 
-  // Estilo Novo do Item de Ganho
   ganhoItem: { backgroundColor: '#1E1E1E', padding: 15, borderRadius: 10, marginBottom: 12, borderWidth: 1, borderColor: '#333' },
   rowHeaderApp: { flexDirection: 'row', alignItems: 'center', marginBottom: 10, justifyContent: 'space-between' },
   ganhoIcon: { width: 30, height: 30, borderRadius: 15, backgroundColor: '#333', justifyContent: 'center', alignItems: 'center', marginRight: 10 },

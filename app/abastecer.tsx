@@ -15,7 +15,6 @@ export default function AbastecerScreen() {
   const [tanqueCheio, setTanqueCheio] = useState(true);
   const [salvando, setSalvando] = useState(false);
 
-  // Calcula preço por litro em tempo real para mostrar ao usuário
   const getPrecoPorLitro = () => {
     const l = parseFloat(litros.replace(',', '.'));
     const v = parseFloat(valorTotal.replace(',', '.'));
@@ -47,7 +46,6 @@ export default function AbastecerScreen() {
 
       console.log("⛽ Abastecimento salvo!");
 
-      // Atualiza o Dashboard (Preço médio da gasolina vai mudar lá)
       await atualizarDados();
 
       Alert.alert("Sucesso", `Abastecimento registrado!\nPreço: R$ ${precoCalculado.toFixed(3)}/L`, [
@@ -104,7 +102,6 @@ export default function AbastecerScreen() {
           </View>
         </View>
 
-        {/* Exibição do Preço Calculado */}
         <View style={styles.infoBox}>
           <Text style={styles.infoLabel}>Preço por Litro Calculado:</Text>
           <Text style={styles.infoValue}>R$ {getPrecoPorLitro()}</Text>

@@ -12,7 +12,6 @@ export default function HomeScreen() {
 
   const custoKm = getCustoPorKm ? getCustoPorKm() : "0.00";
 
-  // Meta baseada no Faturamento
   const progressoMeta = dados.metaMensal > 0 ? (dados.faturamento / dados.metaMensal) : 0;
   const porcentagemMeta = Math.min(100, Math.round(progressoMeta * 100));
 
@@ -29,7 +28,6 @@ export default function HomeScreen() {
     <ScrollView style={styles.container} contentContainerStyle={{ paddingBottom: 40 }}>
       <StatusBar barStyle="light-content" backgroundColor="#121212" />
 
-      {/* HEADER */}
       <View style={styles.header}>
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
           <View>
@@ -54,7 +52,6 @@ export default function HomeScreen() {
 
       {dados ? (
         <View style={styles.grid}>
-          {/* LINHA 1: A Realidade Financeira (O que sua planilha mostrava) */}
           <DashboardCard
             title="Caixa Atual (Mão)"
             value={dados.saldoCaixa?.toFixed(2)}
@@ -68,7 +65,6 @@ export default function HomeScreen() {
             alertColor={corLucroOp}
           />
 
-          {/* LINHA 2: Receitas vs Gastos Totais */}
           <DashboardCard
             title="Faturamento Bruto"
             value={dados.faturamento?.toFixed(2)}
@@ -82,7 +78,6 @@ export default function HomeScreen() {
             alertColor="#FF6B6B"
           />
 
-          {/* LINHA 3: Eficiência */}
           <DashboardCard
             title="Custo por Km"
             value={custoKm}
@@ -99,7 +94,6 @@ export default function HomeScreen() {
         <Text style={{ color: 'white' }}>Carregando dados...</Text>
       )}
 
-      {/* BOTÕES DE AÇÃO */}
       <View style={styles.actionsContainer}>
         {!turnoAbertoId ? (
           <TouchableOpacity style={[styles.actionButton, { backgroundColor: '#4CD137' }]} onPress={() => router.push('/iniciar-dia')} activeOpacity={0.7}>

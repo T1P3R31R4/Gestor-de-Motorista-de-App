@@ -3,11 +3,11 @@ import * as SQLite from 'expo-sqlite';
 import React, { createContext, ReactNode, useCallback, useContext, useState } from 'react';
 
 interface DadosVeiculo {
-  faturamento: number;       // Tudo que entrou
-  lucroOperacional: number;  // Faturamento - Custos do Carro (O Lucro da Empresa)
-  gastosCarro: number;       // Combustível + Manutenção
-  gastosPessoais: number;    // Lanche, retiradas (Não afeta o lucro da empresa, afeta o caixa)
-  saldoCaixa: number;        // Dinheiro real na mão (Lucro - Pessoal)
+  faturamento: number;
+  lucroOperacional: number;
+  gastosCarro: number;
+  gastosPessoais: number;
+  saldoCaixa: number;
   kmAtual: number;
   consumoMedio: number;
   consumoEstimado: number;
@@ -96,15 +96,14 @@ export function DataProvider({ children }: { children: ReactNode }) {
       `);
       const receitaBruta = caixaResult[0]?.total || 0;
 
-      // B. Combustível (Custo Operacional)
+      // B. Combustível
       const fuelResult = await db.getAllAsync<{ total: number }>(`
         SELECT SUM(total_paid) as total FROM fuel_logs 
         WHERE strftime('%Y-%m', date) = strftime('%Y-%m', 'now')
       `);
       const custoCombustivel = fuelResult[0]?.total || 0;
 
-      // C. Despesas (Separadas: Carro vs Pessoal)
-      // is_personal = 0 ou NULL (Assume empresa se for antigo)
+      // C. Despesas
       const despCarroRes = await db.getAllAsync<{ total: number }>(`
         SELECT SUM(amount) as total FROM expenses 
         WHERE strftime('%Y-%m', date) = strftime('%Y-%m', 'now') AND (is_personal = 0 OR is_personal IS NULL)
@@ -119,8 +118,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
       // D. Cálculos Finais
       const gastosCarroTotal = custoCombustivel + despesasCarro;
-      const lucroOperacional = receitaBruta - gastosCarroTotal; // Lucro da Empresa
-      const saldoCaixa = lucroOperacional - despesasPessoais;   // Dinheiro no Bolso
+      const lucroOperacional = receitaBruta - gastosCarroTotal;
+      const saldoCaixa = lucroOperacional - despesasPessoais;
 
       // 3. Consumo Real
       const tanquesCheios = await db.getAllAsync<{ id: number; current_km: number }>(`SELECT id, current_km FROM fuel_logs WHERE is_full_tank = 1 ORDER BY current_km DESC LIMIT 2`);

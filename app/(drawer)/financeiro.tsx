@@ -17,21 +17,17 @@ export default function FinanceiroScreen() {
   const [transacoes, setTransacoes] = useState<Transacao[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // ESTADO DE FILTRO DE DATA 📅
   const [dataFiltro, setDataFiltro] = useState(new Date());
 
-  // Estados Gráficos
   const [dadosPizza, setDadosPizza] = useState<any[]>([]);
   const [dadosBarras, setDadosBarras] = useState<any[]>([]);
   const [dadosLinha, setDadosLinha] = useState<any[]>([]);
   const [resumo, setResumo] = useState({ receita: 0, despesaCarro: 0, despesaPessoal: 0, lucroOp: 0 });
 
-  // Formata o mês para o SQL (YYYY-MM)
   const getMesSQL = (date: Date) => {
     return `${date.getFullYear()}-${(date.getMonth() + 1).toString().padStart(2, '0')}`;
   };
 
-  // Formata para exibir na tela (Fevereiro 2026)
   const getMesFormatado = (date: Date) => {
     return date.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
   };
@@ -40,18 +36,16 @@ export default function FinanceiroScreen() {
     const novaData = new Date(dataFiltro);
     novaData.setMonth(novaData.getMonth() + direcao);
     setDataFiltro(novaData);
-    // O useEffect vai disparar o carregarDados automaticamente
   };
 
   const carregarDados = async () => {
     try {
       setLoading(true);
       const db = await SQLite.openDatabaseAsync('uberlucrativo.db');
-      const mesAlvo = getMesSQL(dataFiltro); // '2026-02', por exemplo
+      const mesAlvo = getMesSQL(dataFiltro);
 
       console.log("Carregando dados para:", mesAlvo);
 
-      // 1. Receitas (Filtrando pelo mês selecionado)
       const shifts = await db.getAllAsync<any>(`
         SELECT s.id, s.start_time as date, 
         (SELECT SUM(amount) FROM rides WHERE shift_id = s.id) as amount,
@@ -61,14 +55,12 @@ export default function FinanceiroScreen() {
         WHERE s.end_time IS NOT NULL AND strftime('%Y-%m', s.start_time) = ?
       `, [mesAlvo]);
 
-      // 2. Despesas
       const expenses = await db.getAllAsync<any>(`
         SELECT id, date, amount, category as description, description as details, is_personal 
         FROM expenses
         WHERE strftime('%Y-%m', date) = ?
       `, [mesAlvo]);
 
-      // 3. Combustível
       const fuel = await db.getAllAsync<any>(`
         SELECT id, date, total_paid as amount, 'Abastecimento' as description, 
         liters || 'L • R$ ' || printf('%.2f', price_per_liter) || '/L' as details 
@@ -76,7 +68,6 @@ export default function FinanceiroScreen() {
         WHERE strftime('%Y-%m', date) = ?
       `, [mesAlvo]);
 
-      // 4. Extrato Unificado
       const listaUnificada: Transacao[] = [
         ...shifts.map(s => ({ type: 'RECEITA', ...s, description: s.platforms || 'Vários Apps', amount: s.amount || 0 } as Turno)),
         ...expenses.map(e => ({ type: 'DESPESA', ...e, is_personal: e.is_personal === 1 } as Despesa)),
@@ -85,7 +76,6 @@ export default function FinanceiroScreen() {
 
       setTransacoes(listaUnificada);
 
-      // 5. Cálculos de Resumo (Já filtrados pelo SQL)
       const receitaMes = listaUnificada.filter(t => t.type === 'RECEITA').reduce((acc, t) => acc + t.amount, 0);
       
       const despesasCarroMes = listaUnificada
@@ -103,16 +93,12 @@ export default function FinanceiroScreen() {
         lucroOp: receitaMes - despesasCarroMes
       });
 
-      // --- GRÁFICOS ---
-
-      // A. Barras
       setDadosBarras([
         { value: receitaMes, label: 'Entradas', frontColor: '#4CD137' },
         { value: despesasCarroMes, label: 'Carro', frontColor: '#FF4757' },
         { value: despesasPessoalMes, label: 'Pessoal', frontColor: '#FFA502' },
       ]);
 
-      // B. Pizza (Apps) - Precisa filtrar rides por mês também
       const resultApps = await db.getAllAsync<{ platform: string, total: number }>(`
         SELECT platform, SUM(amount) as total 
         FROM rides 
@@ -126,14 +112,12 @@ export default function FinanceiroScreen() {
         value: item.total, color: cores[index % cores.length], text: item.platform, shiftTextY: -10,
       })));
 
-      // C. Linha (Evolução Diária)
       const receitasPorDia = shifts.reduce((acc: any, curr: any) => {
         const dia = new Date(curr.date).getDate().toString();
         acc[dia] = (acc[dia] || 0) + curr.amount;
         return acc;
       }, {});
       
-      // Ordena os dias
       const diasOrdenados = Object.keys(receitasPorDia).sort((a, b) => parseInt(a) - parseInt(b));
 
       const dadosLinhaFormatados = diasOrdenados.map(dia => ({
@@ -147,7 +131,6 @@ export default function FinanceiroScreen() {
     } catch (error) { console.error(error); } finally { setLoading(false); }
   };
 
-  // Recarrega sempre que mudar a data ou entrar na tela
   useFocusEffect(useCallback(() => { carregarDados(); }, [dataFiltro]));
 
   const formatarData = (iso: string) => {
@@ -247,7 +230,6 @@ export default function FinanceiroScreen() {
                 </View>
               </View>
 
-              {/* GRÁFICO LINHA */}
               <View style={styles.chartContainer}>
                 <Text style={styles.chartTitle}>Evolução Diária</Text>
                 {dadosLinha.length > 0 ? (
@@ -267,7 +249,6 @@ export default function FinanceiroScreen() {
                 ) : <Text style={styles.emptyText}>Sem dados de dias trabalhados.</Text>}
               </View>
 
-              {/* GRÁFICO BARRAS */}
               <View style={styles.chartContainer}>
                 <Text style={styles.chartTitle}>Entradas vs Saídas</Text>
                 <BarChart 
@@ -284,7 +265,6 @@ export default function FinanceiroScreen() {
                 />
               </View>
 
-              {/* GRÁFICO PIZZA */}
               <View style={styles.chartContainer}>
                 <Text style={styles.chartTitle}>Distribuição por App</Text>
                 {dadosPizza.length > 0 ? (
@@ -314,7 +294,6 @@ const styles = StyleSheet.create({
   header: { marginTop: 10, marginBottom: 15 },
   screenTitle: { fontSize: 26, fontWeight: 'bold', color: '#fff', marginBottom: 10 },
   
-  // Month Selector
   monthSelector: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#1E1E1E', padding: 10, borderRadius: 12, marginBottom: 10 },
   monthLabel: { color: '#fff', fontSize: 18, fontWeight: 'bold', textTransform: 'capitalize' },
   navButton: { padding: 5 },

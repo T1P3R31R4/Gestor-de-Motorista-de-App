@@ -24,10 +24,8 @@ export default function DespesasScreen() {
   const [historico, setHistorico] = useState<Despesa[]>([]);
   const [loading, setLoading] = useState(false);
 
-  // Estado para saber se é pessoal ou empresa
   const [isPersonal, setIsPersonal] = useState(false);
 
-  // --- NOVO: FILTRO DE DATA 📅 ---
   const [dataFiltro, setDataFiltro] = useState(new Date());
 
   const getMesSQL = (date: Date) => {
@@ -49,7 +47,6 @@ export default function DespesasScreen() {
       const db = await SQLite.openDatabaseAsync('uberlucrativo.db');
       const mesAlvo = getMesSQL(dataFiltro);
 
-      // Agora filtramos por mês!
       const result = await db.getAllAsync<any>(
         'SELECT * FROM expenses WHERE strftime("%Y-%m", date) = ? ORDER BY date DESC',
         [mesAlvo]
@@ -61,7 +58,6 @@ export default function DespesasScreen() {
     }
   };
 
-  // Recarrega sempre que mudar a data
   useFocusEffect(
     useCallback(() => {
       carregarDespesas();
@@ -88,14 +84,12 @@ export default function DespesasScreen() {
       setDescricao('');
       setIsPersonal(false);
 
-      // Se estivermos vendo o mês atual, recarrega a lista para mostrar o novo item
       const mesAtual = getMesSQL(new Date());
       const mesFiltro = getMesSQL(dataFiltro);
 
       if (mesAtual === mesFiltro) {
         await carregarDespesas();
       } else {
-        // Se estiver vendo mês passado e adicionar algo hoje, avisa que salvou
         Alert.alert("Salvo!", "Despesa registrada no mês atual.");
       }
 
@@ -162,14 +156,12 @@ export default function DespesasScreen() {
   return (
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.container}>
 
-      {/* ScrollView envolve o topo para telas pequenas */}
       <View style={{ flex: 1 }}>
         <View style={styles.header}>
           <Text style={styles.title}>Despesas</Text>
           <Text style={styles.subtitle}>Registre manutenções e custos extras</Text>
         </View>
 
-        {/* FORMULÁRIO (FIXO NO TOPO) */}
         <View style={styles.form}>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.catScroll}>
             {CATEGORIAS.map(cat => (
@@ -227,7 +219,6 @@ export default function DespesasScreen() {
           </TouchableOpacity>
         </View>
 
-        {/* TÍTULO + FILTRO DE MÊS */}
         <View style={styles.historyHeader}>
           <Text style={styles.sectionTitle}>Histórico</Text>
 
@@ -242,7 +233,6 @@ export default function DespesasScreen() {
           </View>
         </View>
 
-        {/* LISTA DE GASTOS */}
         <FlatList
           data={historico}
           keyExtractor={item => item.id.toString()}
@@ -279,7 +269,6 @@ const styles = StyleSheet.create({
   button: { backgroundColor: '#FF4757', padding: 15, borderRadius: 8, alignItems: 'center' },
   buttonText: { color: '#fff', fontWeight: 'bold' },
 
-  // History Header com Filtro
   historyHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10, marginBottom: 10 },
   sectionTitle: { color: '#fff', fontSize: 18, fontWeight: 'bold' },
 

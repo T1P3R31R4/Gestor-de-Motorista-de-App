@@ -1,7 +1,7 @@
-import { colors } from '@/constants/AppColors'; // Caminho corrigido com @
-import { useData } from '@/contexts/DataContext'; // Caminho corrigido com @
+import { colors } from '@/constants/AppColors';
+import { useData } from '@/contexts/DataContext';
 import { useRouter } from 'expo-router';
-import * as SQLite from 'expo-sqlite'; // <--- Importamos o Banco
+import * as SQLite from 'expo-sqlite';
 import React, { useState } from 'react';
 import { Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 
@@ -9,7 +9,6 @@ export default function IniciarDiaScreen() {
   const router = useRouter();
   const { dados, atualizarDados } = useData();
 
-  // Estado para o botão não ser clicado duas vezes
   const [salvando, setSalvando] = useState(false);
 
   const [kmInicial, setKmInicial] = useState(dados.kmAtual.toString());
@@ -24,14 +23,10 @@ export default function IniciarDiaScreen() {
     setSalvando(true);
 
     try {
-      // 1. Abre o banco de dados
       const db = await SQLite.openDatabaseAsync('uberlucrativo.db');
 
-      // 2. Prepara a data atual completa (ISO) para salvar no banco
-      // (O usuário vê só a hora, mas salvamos o timestamp completo para relatórios)
       const dataHoraAtual = new Date().toISOString();
 
-      // 3. Executa a gravação (INSERT)
       const resultado = await db.runAsync(
         'INSERT INTO shifts (start_time, start_km) VALUES (?, ?)',
         [dataHoraAtual, parseInt(kmInicial)]
@@ -39,14 +34,12 @@ export default function IniciarDiaScreen() {
 
       console.log("✅ Turno iniciado com sucesso! ID do Turno:", resultado.lastInsertRowId);
 
-      // 4. Avisa o app globalmente que o turno começou
       await atualizarDados();
 
-      // 5. Sucesso e Voltar
       Alert.alert("Sucesso", "Dia iniciado! Boa rodagem 🚗", [
         {
           text: "OK",
-          onPress: () => router.back() // Volta para o Dashboard
+          onPress: () => router.back()
         }
       ]);
 
@@ -82,7 +75,7 @@ export default function IniciarDiaScreen() {
           onChangeText={setHorario}
           placeholder="00:00"
           placeholderTextColor="#666"
-          editable={false} // Bloqueado por enquanto para simplificar (usa hora do sistema)
+          editable={false}
         />
 
         <View style={styles.infoBox}>
@@ -129,7 +122,7 @@ const styles = StyleSheet.create({
   infoBox: { backgroundColor: 'rgba(76, 209, 55, 0.1)', padding: 10, borderRadius: 8 },
   infoText: { color: '#4CD137', fontSize: 12 },
   button: {
-    backgroundColor: colors.primary, // Usando a cor do arquivo de constantes
+    backgroundColor: colors.primary,
     padding: 18,
     borderRadius: 12,
     alignItems: 'center',
