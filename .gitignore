@@ -2,6 +2,8 @@
 
 # dependencies
 node_modules/
+.pnp
+.pnp.js
 
 # Expo
 .expo/
@@ -9,7 +11,7 @@ dist/
 web-build/
 expo-env.d.ts
 
-# Native
+# Native - Mantenha assim para Expo Managed Workflow
 .kotlin/
 *.orig.*
 *.jks
@@ -17,27 +19,40 @@ expo-env.d.ts
 *.p12
 *.key
 *.mobileprovision
+/ios
+/android
 
 # Metro
 .metro-health-check*
 
-# debug
+# debug & logs
 npm-debug.*
 yarn-debug.*
 yarn-error.*
+*.log
 
 # macOS
 .DS_Store
 *.pem
 
-# local env files
-.env*.local
+# Windows (IMPORTANTE PARA VOCÊ)
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# VS Code (Configurações locais do seu editor)
+.vscode/
+
+# local env files (Segurança: garante que nenhuma chave secreta suba)
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+*.env
 
 # typescript
 *.tsbuildinfo
 
-app-example
-
-# generated native folders
-/ios
-/android
+# Ignore o template de exemplo se ainda tiver sobras
+app-example/
