@@ -1,11 +1,11 @@
 {
   "expo": {
-    "name": "ControleUberNovo",
-    "slug": "ControleUberNovo",
+    "name": "GestorMotorista",
+    "slug": "gestor-motorista",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/images/icon.png",
-    "scheme": "controleubernovo",
+    "icon": "./assets/icon.png",
+    "scheme": "gestormotorista",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
     "ios": {
@@ -31,7 +31,7 @@
       [
         "expo-splash-screen",
         {
-          "image": "./assets/images/splash-icon.png",
+          "image": "./assets/splash-icon.png",
           "imageWidth": 200,
           "resizeMode": "contain",
           "backgroundColor": "#ffffff",
@@ -45,12 +45,6 @@
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
-    },
-    "extra": {
-      "router": {},
-      "eas": {
-        "projectId": "7c09a016-dc99-4b0a-922d-f5d3989ca5a6"
-      }
     }
   }
 }

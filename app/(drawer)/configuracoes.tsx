@@ -29,11 +29,10 @@ export default function ConfiguracoesScreen() {
 
     await salvarConfiguracoes(metaNum, consumoNum);
     
-    // 👇 A MÁGICA ACONTECE AQUI
     Alert.alert("Sucesso", "Configurações salvas! 💾", [
       { 
         text: "OK", 
-        onPress: () => router.back() // Volta para a tela anterior (Dashboard)
+        onPress: () => router.back()
       }
     ]);
   };
@@ -56,7 +55,6 @@ export default function ConfiguracoesScreen() {
         <Text style={styles.subtitle}>Ajustes finos do seu negócio</Text>
       </View>
 
-      {/* Card de Metas */}
       <View style={styles.card}>
         <View style={styles.cardHeader}>
           <Ionicons name="trophy-outline" size={24} color="#F1C40F" />
@@ -73,7 +71,6 @@ export default function ConfiguracoesScreen() {
         />
       </View>
 
-      {/* Card de Consumo */}
       <View style={styles.card}>
         <View style={styles.cardHeader}>
           <Ionicons name="speedometer-outline" size={24} color="#3498DB" />
@@ -104,7 +101,6 @@ export default function ConfiguracoesScreen() {
 
       <View style={styles.divider} />
 
-      {/* Zona de Perigo */}
       <TouchableOpacity style={styles.dangerButton} onPress={handleReset}>
         <Ionicons name="trash-bin-outline" size={20} color="#FF4757" style={{ marginRight: 10 }} />
         <Text style={styles.dangerText}>Limpar Todos os Dados</Text>

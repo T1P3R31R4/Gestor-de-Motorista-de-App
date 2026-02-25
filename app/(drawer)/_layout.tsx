@@ -16,9 +16,8 @@ export default function DrawerLayout() {
           headerTitleStyle: { fontWeight: 'bold' },
         }}
       >
-        {/* Item 1: Dashboard (Início) */}
         <Drawer.Screen
-          name="index" // Aponta para o arquivo index.tsx
+          name="index"
           options={{
             drawerLabel: 'Visão Geral',
             headerTitle: 'Painel de Controle',
@@ -28,7 +27,6 @@ export default function DrawerLayout() {
           }}
         />
 
-        {/* Item 2: Financeiro */}
         <Drawer.Screen
           name="financeiro"
           options={{
@@ -40,7 +38,6 @@ export default function DrawerLayout() {
           }}
         />
 
-        {/* Item 3: Veículo */}
         <Drawer.Screen
           name="veiculo"
           options={{
@@ -52,7 +49,6 @@ export default function DrawerLayout() {
           }}
         />
 
-        {/* Item 4: Manutenção */}
         <Drawer.Screen
           name="manutencao"
           options={{
@@ -63,7 +59,6 @@ export default function DrawerLayout() {
             ),
           }}
         />
-        {/* Item 5: Despesas */}
         <Drawer.Screen
           name="despesas"
           options={{
@@ -75,11 +70,10 @@ export default function DrawerLayout() {
           }}
         />
 
-        {/* Escondendo arquivos que não devem aparecer no menu (como o explore antigo) */}
         <Drawer.Screen
           name="explore"
           options={{
-            drawerItemStyle: { display: 'none' } // Esconde do menu
+            drawerItemStyle: { display: 'none' }
           }}
         />
       </Drawer>
