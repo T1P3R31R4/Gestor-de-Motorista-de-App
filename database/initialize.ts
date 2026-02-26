@@ -4,14 +4,29 @@ export async function initializeDatabase() {
   const db = await SQLite.openDatabaseAsync('uberlucrativo.db');
 
   // ============================================================
-  // 1. GARANTIA DE ESTRUTURA (RODA SEMPRE) 🛡️
-  // Isso resolve o problema de "Limpar Dados". Se a tabela sumir, ela é recriada.
+  // 🧹 LIMPEZA DE VERSÕES ANTIGAS (CRUCIAL PARA O SEU ERRO)
   // ============================================================
-  
+
+  // Tenta verificar se a tabela db_version tem a coluna 'id'
+  try {
+    // Se isso falhar, é porque a tabela não tem ID ou não existe.
+    // O select 'id' vai dar erro se a coluna não existir.
+    await db.getFirstAsync('SELECT id FROM db_version LIMIT 1');
+  } catch (e) {
+    // Se deu erro, significa que estamos com a versão "bugada" antiga.
+    // Vamos matar a tabela antiga para criar a nova correta.
+    console.log("⚠️ Tabela db_version antiga detectada. Recriando...");
+    await db.execAsync('DROP TABLE IF EXISTS db_version;');
+  }
+
+  // ============================================================
+  // 1. GARANTIA DE ESTRUTURA (AGORA VAI FUNCIONAR)
+  // ============================================================
+
   await db.execAsync(`
     PRAGMA journal_mode = WAL;
 
-    -- Tabela de Versão
+    -- Agora sim, cria a tabela correta com ID (se não existir)
     CREATE TABLE IF NOT EXISTS db_version (
       id INTEGER PRIMARY KEY CHECK (id = 1),
       version INTEGER NOT NULL
@@ -76,10 +91,10 @@ export async function initializeDatabase() {
   // ============================================================
   // 2. VERIFICAÇÃO DE VERSÃO E DADOS INICIAIS 📊
   // ============================================================
-  
+
   // Garante que a linha de versão existe (começa com 0 se não existir)
   await db.execAsync('INSERT OR IGNORE INTO db_version (id, version) VALUES (1, 0);');
-  
+
   const result = await db.getFirstAsync<{ version: number }>('SELECT version FROM db_version WHERE id = 1');
   let currentVersion = result?.version ?? 0;
 
@@ -88,7 +103,7 @@ export async function initializeDatabase() {
   // --- MIGRAÇÃO PARA V1 (Dados Iniciais) ---
   if (currentVersion < 1) {
     console.log("🛠️ Aplicando dados iniciais (v1)...");
-    
+
     await db.execAsync(`
       INSERT OR IGNORE INTO settings (key, value) VALUES ('meta_mensal', '3000');
       INSERT OR IGNORE INTO settings (key, value) VALUES ('consumo_estimado', '10.0');
@@ -116,13 +131,13 @@ export async function initializeDatabase() {
     // então esses comandos vão falhar silenciosamente no catch (o que é o esperado).
     try {
       await db.execAsync("ALTER TABLE expenses ADD COLUMN is_personal BOOLEAN DEFAULT 0;");
-    } catch (e) { 
+    } catch (e) {
       // Ignora erro se a coluna já existir
     }
 
     try {
       await db.execAsync("ALTER TABLE maintenance_reminders ADD COLUMN notes TEXT DEFAULT '';");
-    } catch (e) { 
+    } catch (e) {
       // Ignora erro se a coluna já existir
     }
 
