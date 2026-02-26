@@ -53,7 +53,6 @@ export default function RootLayout() {
       <DataProvider>
         <Stack>
           <Stack.Screen name="(drawer)" options={{ headerShown: false }} />
-          <Stack.Screen name="+not-found" />
         </Stack>
       </DataProvider>
     </ThemeProvider>
