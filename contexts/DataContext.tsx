@@ -1,6 +1,5 @@
-import { useFocusEffect } from 'expo-router';
 import * as SQLite from 'expo-sqlite';
-import React, { createContext, ReactNode, useCallback, useContext, useState } from 'react';
+import React, { createContext, ReactNode, useContext, useEffect, useState } from 'react';
 
 interface DadosVeiculo {
   faturamento: number;
@@ -156,11 +155,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  useFocusEffect(
-    useCallback(() => {
-      atualizarDados();
-    }, [])
-  );
+  // Carrega os dados quando o DataProvider é montado
+  // Isso garante que o banco seja acessado logo após a inicialização
+  useEffect(() => {
+    atualizarDados();
+  }, []);
 
   return (
     <DataContext.Provider value={{ dados, turnoAbertoId, atualizarDados, salvarConfiguracoes, getCustoPorKm, resetarBancoDeDados }}>
