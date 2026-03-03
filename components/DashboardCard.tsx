@@ -1,3 +1,4 @@
+import { colors } from '@/constants/AppColors';
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
@@ -21,20 +22,20 @@ export default function DashboardCard({ title, value, unit, alertColor }: Dashbo
 
 const styles = StyleSheet.create({
   card: {
-    backgroundColor: '#1E1E1E',
+    backgroundColor: colors.surface,
     padding: 20,
     borderRadius: 12,
     marginBottom: 12,
     width: '48%', 
   },
   label: {
-    color: '#AAAAAA',
+    color: colors.textSecondary,
     fontSize: 12,
     marginBottom: 8,
     fontWeight: '600',
   },
   value: {
-    color: '#FFFFFF',
+    color: colors.text,
     fontSize: 18,
     fontWeight: 'bold',
   },

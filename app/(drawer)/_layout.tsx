@@ -8,11 +8,11 @@ export default function DrawerLayout() {
     <GestureHandlerRootView style={{ flex: 1 }}>
       <Drawer
         screenOptions={{
-          headerStyle: { backgroundColor: '#1E1E1E' }, // Cor do topo
-          headerTintColor: '#fff', // Cor do texto do topo e do ícone hamburguer
-          drawerStyle: { backgroundColor: '#121212' }, // Cor de fundo do menu lateral
+          headerStyle: { backgroundColor: colors.surface },
+          headerTintColor: colors.text,
+          drawerStyle: { backgroundColor: colors.background },
           drawerActiveTintColor: colors.primary, // Cor do item selecionado (Verde)
-          drawerInactiveTintColor: '#888', // Cor dos itens não selecionados
+          drawerInactiveTintColor: colors.mutedLight,
           headerTitleStyle: { fontWeight: 'bold' },
         }}
       >
@@ -34,6 +34,17 @@ export default function DrawerLayout() {
             headerTitle: 'Controle Financeiro',
             drawerIcon: ({ color, size }) => (
               <Ionicons name="cash-outline" size={size} color={color} />
+            ),
+          }}
+        />
+
+        <Drawer.Screen
+          name="lucratividade"
+          options={{
+            drawerLabel: 'Lucratividade',
+            headerTitle: 'Lucratividade',
+            drawerIcon: ({ color, size }) => (
+              <Ionicons name="trending-up-outline" size={size} color={color} />
             ),
           }}
         />

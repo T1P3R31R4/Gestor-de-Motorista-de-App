@@ -1,9 +1,16 @@
+import { colors } from '@/constants/AppColors';
 import { useData } from '@/contexts/DataContext';
+import {
+  getShiftStartKm,
+  insertRide,
+  updateShiftEnd
+} from '@/database/services';
+import { parseMoney } from '@/utils/parseMoney';
+import BaseModal from '@/components/BaseModal';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import * as SQLite from 'expo-sqlite';
 import React, { useEffect, useState } from 'react';
-import { Alert, KeyboardAvoidingView, Modal, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Alert, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 
 interface Ganho {
   id: string;
@@ -25,14 +32,21 @@ export default function FecharDiaScreen() {
   const [modalVisible, setModalVisible] = useState(false);
 
   useEffect(() => {
+    if (turnoAbertoId === null) {
+      Alert.alert(
+        "Sem turno aberto",
+        "Não há turno em andamento. Inicie um turno antes de fechar o dia.",
+        [{ text: "OK", onPress: () => router.replace("/") }]
+      );
+      return;
+    }
     async function carregarDadosTurno() {
       if (!turnoAbertoId) return;
-      const db = await SQLite.openDatabaseAsync('uberlucrativo.db');
-      const resultado = await db.getAllAsync<{ start_km: number }>('SELECT start_km FROM shifts WHERE id = ?', [turnoAbertoId]);
-      if (resultado && resultado.length > 0) setKmInicial(resultado[0].start_km);
+      const startKm = await getShiftStartKm(turnoAbertoId);
+      if (startKm !== null) setKmInicial(startKm);
     }
     carregarDadosTurno();
-  }, [turnoAbertoId]);
+  }, [turnoAbertoId, router]);
 
   const adicionarGanho = (plataforma: string) => {
     setGanhos([...ganhos, { id: Date.now().toString(), plataforma, valor: '', quantidade: '' }]);
@@ -48,7 +62,7 @@ export default function FecharDiaScreen() {
     setGanhos(ganhos.filter(g => g.id !== id));
   };
 
-  const totalFaturado = ganhos.reduce((acc, curr) => acc + (parseFloat(curr.valor.replace(',', '.')) || 0), 0);
+  const totalFaturado = ganhos.reduce((acc, curr) => acc + parseMoney(curr.valor), 0);
   const totalViagens = ganhos.reduce((acc, curr) => acc + (parseInt(curr.quantidade) || 0), 0);
 
   const getRodagem = () => {
@@ -75,24 +89,29 @@ export default function FecharDiaScreen() {
   };
 
   const salvarNoBanco = async () => {
+    if (turnoAbertoId === null) {
+      Alert.alert("Erro", "Turno não encontrado. Retornando ao início.", [
+        { text: "OK", onPress: () => router.replace("/") }
+      ]);
+      return;
+    }
     setSalvando(true);
     try {
-      const db = await SQLite.openDatabaseAsync('uberlucrativo.db');
       const dataHoraFim = new Date().toISOString();
 
-      await db.runAsync(
-        'UPDATE shifts SET end_time = ?, end_km = ? WHERE id = ?',
-        [dataHoraFim, parseInt(kmFinal), turnoAbertoId]
-      );
+      await updateShiftEnd(turnoAbertoId, dataHoraFim, parseInt(kmFinal, 10));
 
       for (const ganho of ganhos) {
-        const valorFormatado = parseFloat(ganho.valor.replace(',', '.'));
-        const qtdFormatada = parseInt(ganho.quantidade) || 1;
+        const valorFormatado = parseMoney(ganho.valor);
+        const qtdFormatada = parseInt(ganho.quantidade, 10) || 1;
 
         if (valorFormatado > 0) {
-          await db.runAsync(
-            'INSERT INTO rides (shift_id, platform, amount, ride_count, timestamp) VALUES (?, ?, ?, ?, ?)',
-            [turnoAbertoId, ganho.plataforma, valorFormatado, qtdFormatada, dataHoraFim]
+          await insertRide(
+            turnoAbertoId,
+            ganho.plataforma,
+            valorFormatado,
+            qtdFormatada,
+            dataHoraFim
           );
         }
       }
@@ -122,11 +141,11 @@ export default function FecharDiaScreen() {
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>🚗 Rodagem</Text>
           <View style={styles.rowInput}>
-            <View style={{ flex: 1 }}>
+            <View style={styles.flex1}>
               <Text style={styles.labelSmall}>Início</Text>
               <Text style={styles.staticValue}>{kmInicial}</Text>
             </View>
-            <View style={{ flex: 1 }}>
+            <View style={styles.flex1}>
               <Text style={styles.labelSmall}>Final</Text>
               <TextInput
                 style={styles.inputKm}
@@ -134,7 +153,7 @@ export default function FecharDiaScreen() {
                 onChangeText={setKmFinal}
                 keyboardType="numeric"
                 placeholder="00000"
-                placeholderTextColor="#555"
+                placeholderTextColor={colors.muted}
               />
             </View>
           </View>
@@ -152,7 +171,7 @@ export default function FecharDiaScreen() {
                 </View>
                 <Text style={styles.ganhoLabel}>{ganho.plataforma}</Text>
                 <TouchableOpacity onPress={() => removerGanho(ganho.id)}>
-                  <Ionicons name="trash-outline" size={20} color="#FF4757" />
+                  <Ionicons name="trash-outline" size={20} color={colors.danger} />
                 </TouchableOpacity>
               </View>
 
@@ -165,7 +184,7 @@ export default function FecharDiaScreen() {
                     onChangeText={(t) => atualizarGanho(ganho.id, 'valor', t)}
                     keyboardType="numeric"
                     placeholder="0,00"
-                    placeholderTextColor="#555"
+                    placeholderTextColor={colors.muted}
                   />
                 </View>
 
@@ -177,7 +196,7 @@ export default function FecharDiaScreen() {
                     onChangeText={(t) => atualizarGanho(ganho.id, 'quantidade', t)}
                     keyboardType="numeric"
                     placeholder="0"
-                    placeholderTextColor="#555"
+                    placeholderTextColor={colors.muted}
                   />
                 </View>
               </View>
@@ -185,7 +204,7 @@ export default function FecharDiaScreen() {
           ))}
 
           <TouchableOpacity style={styles.addButton} onPress={() => setModalVisible(true)}>
-            <Ionicons name="add-circle-outline" size={24} color="#4CD137" />
+            <Ionicons name="add-circle-outline" size={24} color={colors.primary} />
             <Text style={styles.addButtonText}>Adicionar Receita</Text>
           </TouchableOpacity>
         </View>
@@ -207,69 +226,220 @@ export default function FecharDiaScreen() {
         </TouchableOpacity>
       </KeyboardAvoidingView>
 
-      <Modal animationType="slide" transparent={true} visible={modalVisible} onRequestClose={() => setModalVisible(false)}>
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
-            <Text style={styles.modalTitle}>Escolha a Plataforma</Text>
-            {PLATAFORMAS.map(p => (
-              <TouchableOpacity key={p} style={styles.modalItem} onPress={() => adicionarGanho(p)}>
-                <Text style={styles.modalItemText}>{p}</Text>
-              </TouchableOpacity>
-            ))}
-            <TouchableOpacity style={styles.modalCancel} onPress={() => setModalVisible(false)}>
-              <Text style={styles.modalCancelText}>Cancelar</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
+      <BaseModal
+        visible={modalVisible}
+        onClose={() => setModalVisible(false)}
+        title="Escolha a Plataforma"
+      >
+        {PLATAFORMAS.map(p => (
+          <TouchableOpacity key={p} style={styles.modalItem} onPress={() => adicionarGanho(p)}>
+            <Text style={styles.modalItemText}>{p}</Text>
+          </TouchableOpacity>
+        ))}
+      </BaseModal>
 
-      <View style={{ height: 100 }} />
+      <View style={styles.spacer} />
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#121212', padding: 20 },
-  header: { marginTop: 20, marginBottom: 20 },
-  title: { fontSize: 28, fontWeight: 'bold', color: '#fff' },
-  subtitle: { fontSize: 14, color: '#aaa' },
-  sectionTitle: { color: '#4CD137', fontSize: 18, fontWeight: 'bold', marginBottom: 10 },
-  card: { backgroundColor: '#1E1E1E', borderRadius: 12, padding: 15, marginBottom: 20 },
-  rowInput: { flexDirection: 'row', gap: 15 },
-  labelSmall: { color: '#aaa', fontSize: 12, marginBottom: 5 },
-  staticValue: { color: '#fff', fontSize: 22, fontWeight: 'bold', paddingTop: 10 },
-  inputKm: { backgroundColor: '#333', color: '#fff', borderRadius: 8, padding: 10, fontSize: 20, fontWeight: 'bold', borderWidth: 1, borderColor: '#444' },
-  resultText: { color: '#aaa', fontSize: 14, marginTop: 10, textAlign: 'right' },
-
-  ganhoItem: { backgroundColor: '#1E1E1E', padding: 15, borderRadius: 10, marginBottom: 12, borderWidth: 1, borderColor: '#333' },
-  rowHeaderApp: { flexDirection: 'row', alignItems: 'center', marginBottom: 10, justifyContent: 'space-between' },
-  ganhoIcon: { width: 30, height: 30, borderRadius: 15, backgroundColor: '#333', justifyContent: 'center', alignItems: 'center', marginRight: 10 },
-  ganhoIconText: { color: '#fff', fontWeight: 'bold' },
-  ganhoLabel: { color: '#fff', fontSize: 18, fontWeight: '600', flex: 1 },
-
-  rowInputsApp: { flexDirection: 'row', gap: 15 },
-  inputWrapper: { flex: 1 },
-  inputLabel: { color: '#888', fontSize: 12, marginBottom: 4 },
-  inputValor: { backgroundColor: '#2C2C2C', color: '#4CD137', borderRadius: 8, padding: 10, fontSize: 18, fontWeight: 'bold', borderWidth: 1, borderColor: '#444', textAlign: 'center' },
-  inputQtd: { backgroundColor: '#2C2C2C', color: '#fff', borderRadius: 8, padding: 10, fontSize: 18, fontWeight: 'bold', borderWidth: 1, borderColor: '#444', textAlign: 'center' },
-
-  addButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', padding: 15, borderWidth: 1, borderColor: '#333', borderRadius: 12, borderStyle: 'dashed', marginTop: 5 },
-  addButtonText: { color: '#4CD137', marginLeft: 10, fontSize: 16 },
-
-  totalBox: { marginTop: 30, alignItems: 'center', padding: 20, backgroundColor: '#1E1E1E', borderRadius: 15, borderWidth: 1, borderColor: '#4CD137' },
-  rowTotal: { flexDirection: 'row', alignItems: 'baseline' },
-  totalLabel: { color: '#aaa', fontSize: 16 },
-  totalValue: { color: '#4CD137', fontSize: 32, fontWeight: 'bold' },
-  subTotalLabel: { color: '#fff', marginTop: 5, fontSize: 14 },
-
-  finishButton: { backgroundColor: '#FF4757', padding: 18, borderRadius: 12, alignItems: 'center', marginTop: 20 },
-  finishButtonText: { color: '#fff', fontSize: 18, fontWeight: 'bold' },
-
-  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.8)', justifyContent: 'flex-end' },
-  modalContent: { backgroundColor: '#1E1E1E', borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 20 },
-  modalTitle: { color: '#fff', fontSize: 20, fontWeight: 'bold', marginBottom: 20, textAlign: 'center' },
-  modalItem: { padding: 15, borderBottomWidth: 1, borderBottomColor: '#333' },
-  modalItemText: { color: '#fff', fontSize: 18 },
-  modalCancel: { padding: 20, alignItems: 'center', marginTop: 10 },
-  modalCancelText: { color: '#FF4757', fontSize: 18 }
+  container: {
+    flex: 1,
+    backgroundColor: colors.background,
+    padding: 20,
+  },
+  header: {
+    marginTop: 20,
+    marginBottom: 20,
+  },
+  title: {
+    fontSize: 28,
+    fontWeight: 'bold',
+    color: colors.text,
+  },
+  subtitle: {
+    fontSize: 14,
+    color: colors.textSecondary,
+  },
+  sectionTitle: {
+    color: colors.primary,
+    fontSize: 18,
+    fontWeight: 'bold',
+    marginBottom: 10,
+  },
+  card: {
+    backgroundColor: colors.surface,
+    borderRadius: 12,
+    padding: 15,
+    marginBottom: 20,
+  },
+  flex1: {
+    flex: 1,
+  },
+  rowInput: {
+    flexDirection: 'row',
+    gap: 15,
+  },
+  labelSmall: {
+    color: colors.textSecondary,
+    fontSize: 12,
+    marginBottom: 5,
+  },
+  staticValue: {
+    color: colors.text,
+    fontSize: 22,
+    fontWeight: 'bold',
+    paddingTop: 10,
+  },
+  inputKm: {
+    backgroundColor: colors.inputBackground,
+    color: colors.text,
+    borderRadius: 8,
+    padding: 10,
+    fontSize: 20,
+    fontWeight: 'bold',
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  resultText: {
+    color: colors.textSecondary,
+    fontSize: 14,
+    marginTop: 10,
+    textAlign: 'right',
+  },
+  ganhoItem: {
+    backgroundColor: colors.surface,
+    padding: 15,
+    borderRadius: 10,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+  },
+  rowHeaderApp: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 10,
+    justifyContent: 'space-between',
+  },
+  ganhoIcon: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: colors.inputBackground,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginRight: 10,
+  },
+  ganhoIconText: {
+    color: colors.text,
+    fontWeight: 'bold',
+  },
+  ganhoLabel: {
+    color: colors.text,
+    fontSize: 18,
+    fontWeight: '600',
+    flex: 1,
+  },
+  rowInputsApp: {
+    flexDirection: 'row',
+    gap: 15,
+  },
+  inputWrapper: {
+    flex: 1,
+  },
+  inputLabel: {
+    color: colors.mutedLight,
+    fontSize: 12,
+    marginBottom: 4,
+  },
+  inputValor: {
+    backgroundColor: colors.surfaceElevated,
+    color: colors.primary,
+    borderRadius: 8,
+    padding: 10,
+    fontSize: 18,
+    fontWeight: 'bold',
+    borderWidth: 1,
+    borderColor: colors.border,
+    textAlign: 'center',
+  },
+  inputQtd: {
+    backgroundColor: colors.surfaceElevated,
+    color: colors.text,
+    borderRadius: 8,
+    padding: 10,
+    fontSize: 18,
+    fontWeight: 'bold',
+    borderWidth: 1,
+    borderColor: colors.border,
+    textAlign: 'center',
+  },
+  addButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 15,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    borderRadius: 12,
+    borderStyle: 'dashed',
+    marginTop: 5,
+  },
+  addButtonText: {
+    color: colors.primary,
+    marginLeft: 10,
+    fontSize: 16,
+  },
+  totalBox: {
+    marginTop: 30,
+    alignItems: 'center',
+    padding: 20,
+    backgroundColor: colors.surface,
+    borderRadius: 15,
+    borderWidth: 1,
+    borderColor: colors.primary,
+  },
+  rowTotal: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+  },
+  totalLabel: {
+    color: colors.textSecondary,
+    fontSize: 16,
+  },
+  totalValue: {
+    color: colors.primary,
+    fontSize: 32,
+    fontWeight: 'bold',
+  },
+  subTotalLabel: {
+    color: colors.text,
+    marginTop: 5,
+    fontSize: 14,
+  },
+  finishButton: {
+    backgroundColor: colors.danger,
+    padding: 18,
+    borderRadius: 12,
+    alignItems: 'center',
+    marginTop: 20,
+  },
+  finishButtonText: {
+    color: colors.text,
+    fontSize: 18,
+    fontWeight: 'bold',
+  },
+  modalItem: {
+    padding: 15,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.borderLight,
+  },
+  modalItemText: {
+    color: colors.text,
+    fontSize: 18,
+  },
+  spacer: {
+    height: 100,
+  },
 });

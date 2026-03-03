@@ -1,10 +1,24 @@
 export const colors = {
   background: '#121212',
   surface: '#1E1E1E',
-  primary: '#4CD137', // Verde
-  danger: '#FF4D4D',  // Vermelho
-  warning: '#FFCC00', // Amarelo
+  surfaceElevated: '#2C2C2C',
+  primary: '#4CD137',
+  danger: '#FF4757',
+  warning: '#FFCC00',
+  personal: '#FFA502',
   text: '#FFFFFF',
   textSecondary: '#AAAAAA',
   inputBackground: '#333333',
+  border: '#444444',
+  borderLight: '#333333',
+  muted: '#666666',
+  mutedLight: '#888888',
+  chartMuted: '#CCCCCC',
+  switchTrack: '#767577',
+  switchThumbOff: '#f4f3f4',
+  chartPalette: ['#4CD137', '#00A8FF', '#9C88FF', '#E1B12C', '#FF4757'],
+  accentBlue: '#3498DB',
+  accentGold: '#F1C40F',
+  /** Texto/ícones em fundos claros (botões primary, warning) */
+  textOnPrimary: '#000000',
 };

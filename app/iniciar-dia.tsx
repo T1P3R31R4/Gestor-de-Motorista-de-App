@@ -1,8 +1,8 @@
 import { colors } from '@/constants/AppColors';
 import { useData } from '@/contexts/DataContext';
+import { insertShift } from '@/database/services';
 import { useRouter } from 'expo-router';
-import * as SQLite from 'expo-sqlite';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 
 export default function IniciarDiaScreen() {
@@ -11,8 +11,12 @@ export default function IniciarDiaScreen() {
 
   const [salvando, setSalvando] = useState(false);
 
-  const [kmInicial, setKmInicial] = useState(dados.kmAtual.toString());
+  const [kmInicial, setKmInicial] = useState('');
   const [horario, setHorario] = useState(new Date().toLocaleTimeString().slice(0, 5));
+
+  useEffect(() => {
+    setKmInicial(dados.kmAtual.toString());
+  }, [dados.kmAtual]);
 
   const handleIniciar = async () => {
     if (!kmInicial) {
@@ -23,16 +27,10 @@ export default function IniciarDiaScreen() {
     setSalvando(true);
 
     try {
-      const db = await SQLite.openDatabaseAsync('uberlucrativo.db');
-
       const dataHoraAtual = new Date().toISOString();
+      const shiftId = await insertShift(dataHoraAtual, parseInt(kmInicial, 10));
 
-      const resultado = await db.runAsync(
-        'INSERT INTO shifts (start_time, start_km) VALUES (?, ?)',
-        [dataHoraAtual, parseInt(kmInicial)]
-      );
-
-      console.log("✅ Turno iniciado com sucesso! ID do Turno:", resultado.lastInsertRowId);
+      console.log("✅ Turno iniciado com sucesso! ID do Turno:", shiftId);
 
       await atualizarDados();
 
@@ -65,7 +63,7 @@ export default function IniciarDiaScreen() {
           value={kmInicial}
           onChangeText={setKmInicial}
           keyboardType="numeric"
-          placeholderTextColor="#666"
+          placeholderTextColor={colors.muted}
         />
 
         <Text style={styles.label}>Horário de Início</Text>
@@ -74,7 +72,7 @@ export default function IniciarDiaScreen() {
           value={horario}
           onChangeText={setHorario}
           placeholder="00:00"
-          placeholderTextColor="#666"
+          placeholderTextColor={colors.muted}
           editable={false}
         />
 
@@ -103,24 +101,56 @@ export default function IniciarDiaScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#121212', padding: 20 },
-  header: { marginTop: 20, marginBottom: 30 },
-  title: { fontSize: 28, fontWeight: 'bold', color: '#fff' },
-  subtitle: { fontSize: 16, color: '#aaa', marginTop: 5 },
-  formCard: { backgroundColor: '#1E1E1E', borderRadius: 12, padding: 20, marginBottom: 30 },
-  label: { color: '#fff', marginBottom: 8, fontSize: 14, fontWeight: '600' },
+  container: {
+    flex: 1,
+    backgroundColor: colors.background,
+    padding: 20,
+  },
+  header: {
+    marginTop: 20,
+    marginBottom: 30,
+  },
+  title: {
+    fontSize: 28,
+    fontWeight: 'bold',
+    color: colors.text,
+  },
+  subtitle: {
+    fontSize: 16,
+    color: colors.textSecondary,
+    marginTop: 5,
+  },
+  formCard: {
+    backgroundColor: colors.surface,
+    borderRadius: 12,
+    padding: 20,
+    marginBottom: 30,
+  },
+  label: {
+    color: colors.text,
+    marginBottom: 8,
+    fontSize: 14,
+    fontWeight: '600',
+  },
   input: {
-    backgroundColor: '#333',
-    color: '#fff',
+    backgroundColor: colors.inputBackground,
+    color: colors.text,
     borderRadius: 8,
     padding: 15,
     marginBottom: 20,
     fontSize: 18,
     borderWidth: 1,
-    borderColor: '#444'
+    borderColor: colors.border,
   },
-  infoBox: { backgroundColor: 'rgba(76, 209, 55, 0.1)', padding: 10, borderRadius: 8 },
-  infoText: { color: '#4CD137', fontSize: 12 },
+  infoBox: {
+    backgroundColor: colors.primary + '20',
+    padding: 10,
+    borderRadius: 8,
+  },
+  infoText: {
+    color: colors.primary,
+    fontSize: 12,
+  },
   button: {
     backgroundColor: colors.primary,
     padding: 18,
@@ -128,7 +158,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 15,
   },
-  buttonText: { color: '#000', fontSize: 18, fontWeight: 'bold' },
-  cancelButton: { alignItems: 'center', padding: 10 },
-  cancelText: { color: '#aaa', fontSize: 16 }
+  buttonText: { color: colors.textOnPrimary, fontSize: 18, fontWeight: 'bold' },
+  cancelButton: {
+    alignItems: 'center',
+    padding: 10,
+  },
+  cancelText: {
+    color: colors.textSecondary,
+    fontSize: 16,
+  },
 });

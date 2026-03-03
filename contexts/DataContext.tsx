@@ -1,4 +1,8 @@
-import * as SQLite from 'expo-sqlite';
+import {
+  getDashboardData,
+  resetFinancialData,
+  saveConfigSettings
+} from '@/database/services';
 import React, { createContext, ReactNode, useContext, useEffect, useState } from 'react';
 
 interface DadosVeiculo {
@@ -13,13 +17,18 @@ interface DadosVeiculo {
   precoGasolinaMedio: number;
   horasTrabalhadasMes: string;
   metaMensal: number;
+  custoPrevisto: number;
 }
 
 interface DataContextProps {
   dados: DadosVeiculo;
   turnoAbertoId: number | null;
   atualizarDados: () => Promise<void>;
-  salvarConfiguracoes: (meta: number, consumo: number) => Promise<void>;
+  salvarConfiguracoes: (
+    meta: number,
+    consumo: number,
+    opts?: { driverName?: string; custoPrevisto?: number }
+  ) => Promise<void>;
   getCustoPorKm: () => string;
   resetarBancoDeDados: () => Promise<void>;
 }
@@ -39,21 +48,25 @@ export function DataProvider({ children }: { children: ReactNode }) {
     precoGasolinaMedio: 0,
     horasTrabalhadasMes: "0h 00m",
     metaMensal: 3000,
+    custoPrevisto: 0.30,
   });
 
   const [turnoAbertoId, setTurnoAbertoId] = useState<number | null>(null);
 
   const getCustoPorKm = () => {
     const consumoEfetivo = dados.consumoMedio > 0 ? dados.consumoMedio : dados.consumoEstimado;
-    if (consumoEfetivo === 0 || dados.precoGasolinaMedio === 0) return "0.00";
-    return (dados.precoGasolinaMedio / consumoEfetivo).toFixed(2);
+    if (consumoEfetivo === 0) return dados.custoPrevisto.toFixed(2);
+    const custoCombustivel = dados.precoGasolinaMedio > 0 ? dados.precoGasolinaMedio / consumoEfetivo : 0;
+    return (custoCombustivel + dados.custoPrevisto).toFixed(2);
   };
 
-  const salvarConfiguracoes = async (meta: number, consumo: number) => {
+  const salvarConfiguracoes = async (
+    meta: number,
+    consumo: number,
+    opts?: { driverName?: string; custoPrevisto?: number }
+  ) => {
     try {
-      const db = await SQLite.openDatabaseAsync('uberlucrativo.db');
-      await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['meta_mensal', meta.toString()]);
-      await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['consumo_estimado', consumo.toString()]);
+      await saveConfigSettings(meta, consumo, opts);
       await atualizarDados();
     } catch (error) {
       console.error("Erro ao salvar config:", error);
@@ -62,10 +75,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
   const resetarBancoDeDados = async () => {
     try {
-      const db = await SQLite.openDatabaseAsync('uberlucrativo.db');
-      await db.execAsync(`
-        DELETE FROM rides; DELETE FROM shifts; DELETE FROM fuel_logs; DELETE FROM expenses;
-      `);
+      await resetFinancialData();
       await atualizarDados();
     } catch (error) {
       console.error("Erro ao resetar:", error);
@@ -74,82 +84,23 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
   const atualizarDados = async () => {
     try {
-      const db = await SQLite.openDatabaseAsync('uberlucrativo.db');
+      const dashboard = await getDashboardData();
 
-      // 1. Configurações e Turno
-      const settingsResult = await db.getAllAsync<{ key: string, value: string }>('SELECT key, value FROM settings');
-      const settingsMap = settingsResult.reduce((acc, curr) => ({ ...acc, [curr.key]: curr.value }), {} as any);
-
-      const turnoResult = await db.getAllAsync<{ id: number }>('SELECT id FROM shifts WHERE end_time IS NULL ORDER BY id DESC LIMIT 1');
-      setTurnoAbertoId(turnoResult.length > 0 ? turnoResult[0].id : null);
-
-      const kmResult = await db.getAllAsync<{ max_km: number }>('SELECT MAX(MAX(start_km), MAX(COALESCE(end_km, 0))) as max_km FROM shifts');
-      const combResult = await db.getAllAsync<{ preco: number }>('SELECT price_per_liter as preco FROM fuel_logs ORDER BY id DESC LIMIT 1');
-
-      // 2. FINANÇAS DO MÊS 💰
-
-      // A. Receita
-      const caixaResult = await db.getAllAsync<{ total: number }>(`
-        SELECT SUM(amount) as total FROM rides 
-        WHERE strftime('%Y-%m', timestamp) = strftime('%Y-%m', 'now')
-      `);
-      const receitaBruta = caixaResult[0]?.total || 0;
-
-      // B. Combustível
-      const fuelResult = await db.getAllAsync<{ total: number }>(`
-        SELECT SUM(total_paid) as total FROM fuel_logs 
-        WHERE strftime('%Y-%m', date) = strftime('%Y-%m', 'now')
-      `);
-      const custoCombustivel = fuelResult[0]?.total || 0;
-
-      // C. Despesas
-      const despCarroRes = await db.getAllAsync<{ total: number }>(`
-        SELECT SUM(amount) as total FROM expenses 
-        WHERE strftime('%Y-%m', date) = strftime('%Y-%m', 'now') AND (is_personal = 0 OR is_personal IS NULL)
-      `);
-      const despesasCarro = despCarroRes[0]?.total || 0;
-
-      const despPessoalRes = await db.getAllAsync<{ total: number }>(`
-        SELECT SUM(amount) as total FROM expenses 
-        WHERE strftime('%Y-%m', date) = strftime('%Y-%m', 'now') AND is_personal = 1
-      `);
-      const despesasPessoais = despPessoalRes[0]?.total || 0;
-
-      // D. Cálculos Finais
-      const gastosCarroTotal = custoCombustivel + despesasCarro;
-      const lucroOperacional = receitaBruta - gastosCarroTotal;
-      const saldoCaixa = lucroOperacional - despesasPessoais;
-
-      // 3. Consumo Real
-      const tanquesCheios = await db.getAllAsync<{ id: number; current_km: number }>(`SELECT id, current_km FROM fuel_logs WHERE is_full_tank = 1 ORDER BY current_km DESC LIMIT 2`);
-      let consumoCalculado = 0;
-      if (tanquesCheios.length >= 2) {
-        const dist = tanquesCheios[0].current_km - tanquesCheios[1].current_km;
-        const litrosRes = await db.getAllAsync<{ total: number }>(`SELECT SUM(liters) as total FROM fuel_logs WHERE id > ? AND id <= ?`, [tanquesCheios[1].id, tanquesCheios[0].id]);
-        const litros = litrosRes[0]?.total || 0;
-        if (litros > 0) consumoCalculado = parseFloat((dist / litros).toFixed(1));
-      }
-
-      // 4. Horas
-      const horasResult = await db.getAllAsync<{ total: number }>(`SELECT SUM((julianday(end_time) - julianday(start_time)) * 24) as total FROM shifts WHERE strftime('%Y-%m', start_time) = strftime('%Y-%m', 'now') AND end_time IS NOT NULL`);
-      const totalH = horasResult[0]?.total || 0;
-      const h = Math.floor(totalH);
-      const m = Math.round((totalH - h) * 60);
-
+      setTurnoAbertoId(dashboard.turnoAbertoId);
       setDados({
-        faturamento: receitaBruta,
-        lucroOperacional: lucroOperacional,
-        gastosCarro: gastosCarroTotal,
-        gastosPessoais: despesasPessoais,
-        saldoCaixa: saldoCaixa,
-        kmAtual: kmResult[0]?.max_km || 0,
-        consumoMedio: consumoCalculado,
-        consumoEstimado: parseFloat(settingsMap['consumo_estimado'] || '10.0'),
-        precoGasolinaMedio: combResult[0]?.preco || 0,
-        horasTrabalhadasMes: `${h}h ${m.toString().padStart(2, '0')}m`,
-        metaMensal: parseFloat(settingsMap['meta_mensal'] || '3000')
+        faturamento: dashboard.faturamento,
+        lucroOperacional: dashboard.lucroOperacional,
+        gastosCarro: dashboard.gastosCarro,
+        gastosPessoais: dashboard.gastosPessoais,
+        saldoCaixa: dashboard.saldoCaixa,
+        kmAtual: dashboard.kmAtual,
+        consumoMedio: dashboard.consumoMedio,
+        consumoEstimado: dashboard.consumoEstimado,
+        precoGasolinaMedio: dashboard.precoGasolinaMedio,
+        horasTrabalhadasMes: dashboard.horasTrabalhadasMes,
+        metaMensal: dashboard.metaMensal,
+        custoPrevisto: dashboard.custoPrevisto
       });
-
     } catch (error) {
       console.error("Erro ao atualizar contexto:", error);
     }

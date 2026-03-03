@@ -1,0 +1,775 @@
+import * as SQLite from 'expo-sqlite';
+
+const DB_NAME = 'uberlucrativo.db';
+
+// =============================================================================
+// TIPOS
+// =============================================================================
+
+export interface SettingsRow {
+  key: string;
+  value: string;
+}
+
+export interface SettingsMap {
+  [key: string]: string;
+}
+
+export interface VehicleSettings {
+  car_model?: string;
+  car_plate?: string;
+  car_year?: string;
+}
+
+export interface DashboardData {
+  turnoAbertoId: number | null;
+  kmAtual: number;
+  consumoMedio: number;
+  consumoEstimado: number;
+  precoGasolinaMedio: number;
+  metaMensal: number;
+  faturamento: number;
+  lucroOperacional: number;
+  gastosCarro: number;
+  gastosPessoais: number;
+  saldoCaixa: number;
+  horasTrabalhadasMes: string;
+  custoPrevisto: number;
+}
+
+export interface ShiftSummary {
+  id: number;
+  date: string;
+  amount: number;
+  platforms: string | null;
+  details: string;
+}
+
+export interface ExpenseRow {
+  id: number;
+  category: string;
+  description: string | null;
+  amount: number;
+  date: string;
+  is_personal: number;
+}
+
+/** Formato para lista unificada do extrato financeiro */
+export interface ExpenseForExtract {
+  id: number;
+  date: string;
+  amount: number;
+  description: string;
+  details: string | null;
+  is_personal: number;
+}
+
+export interface FuelLogSummary {
+  id: number;
+  date: string;
+  amount: number;
+  description: string;
+  details: string;
+}
+
+export interface PlatformTotal {
+  platform: string;
+  total: number;
+}
+
+export interface FinancialMonthData {
+  shifts: ShiftSummary[];
+  expenses: ExpenseForExtract[];
+  fuelLogs: FuelLogSummary[];
+  platformTotals: PlatformTotal[];
+}
+
+export interface MaintenanceReminder {
+  id: number;
+  title: string;
+  last_km: number;
+  interval_km: number;
+  notes: string;
+}
+
+/** Métrica diária para gráficos de lucratividade */
+export interface MetricaDiaria {
+  date: string;
+  dia: number;
+  receita: number;
+  gastosCarro: number;
+  gastosPessoais: number;
+  lucroOperacional: number;
+  saldoCaixa: number;
+}
+
+/** Métrica mensal para visão de múltiplos meses */
+export interface MetricaMensal {
+  mes: string;
+  mesFormatado: string;
+  receita: number;
+  gastosCarro: number;
+  gastosPessoais: number;
+  lucroOperacional: number;
+  saldoCaixa: number;
+}
+
+/** Dados completos para a tela de Lucratividade */
+export interface LucratividadeData {
+  metricasPorDia: MetricaDiaria[];
+  metricasPorMes: MetricaMensal[];
+  resumoMes: {
+    receita: number;
+    gastosCarro: number;
+    gastosPessoais: number;
+    lucroOperacional: number;
+    saldoCaixa: number;
+  };
+}
+
+// =============================================================================
+// HELPERS
+// =============================================================================
+
+async function getDb() {
+  return SQLite.openDatabaseAsync(DB_NAME);
+}
+
+/** Formato YYYY-MM para filtros por mês */
+export function getMesSQL(date: Date): string {
+  return `${date.getFullYear()}-${(date.getMonth() + 1).toString().padStart(2, '0')}`;
+}
+
+// =============================================================================
+// SETTINGS
+// =============================================================================
+
+export async function getAllSettings(): Promise<SettingsMap> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<SettingsRow>('SELECT key, value FROM settings');
+  return rows.reduce<SettingsMap>((acc, curr) => ({ ...acc, [curr.key]: curr.value }), {});
+}
+
+export async function saveSetting(key: string, value: string): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', [key, value]);
+}
+
+export async function saveConfigSettings(
+  meta: number,
+  consumo: number,
+  opts?: { driverName?: string; custoPrevisto?: number }
+): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['meta_mensal', meta.toString()]);
+  await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['consumo_estimado', consumo.toString()]);
+  if (opts?.driverName !== undefined) {
+    await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['driver_name', opts.driverName]);
+  }
+  if (opts?.custoPrevisto !== undefined) {
+    await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['custo_previsto', opts.custoPrevisto.toString()]);
+  }
+}
+
+export async function getOnboardingStatus(): Promise<boolean> {
+  const map = await getAllSettings();
+  return map['onboarding_completed'] === '1';
+}
+
+export async function saveOnboardingAndStart(data: {
+  driverName?: string;
+  carModel?: string;
+  carPlate?: string;
+  carYear?: string;
+  kmAtual?: number;
+  consumoEstimado?: number;
+  manutencao?: { id: number; lastKm: number; intervalKm: number; notes: string }[];
+}): Promise<void> {
+  const db = await getDb();
+  if (data.driverName !== undefined) await saveSetting('driver_name', data.driverName);
+  if (data.carModel !== undefined) await saveSetting('car_model', data.carModel);
+  if (data.carPlate !== undefined) await saveSetting('car_plate', data.carPlate);
+  if (data.carYear !== undefined) await saveSetting('car_year', data.carYear);
+  if (data.kmAtual !== undefined) await saveSetting('km_atual', data.kmAtual.toString());
+  if (data.consumoEstimado !== undefined) await saveSetting('consumo_estimado', data.consumoEstimado.toString());
+  if (data.manutencao?.length) {
+    for (const m of data.manutencao) {
+      await updateMaintenanceReminder(m.id, m.lastKm, m.intervalKm, m.notes);
+    }
+  }
+  await saveSetting('onboarding_completed', '1');
+}
+
+export async function getVehicleSettings(): Promise<VehicleSettings> {
+  const map = await getAllSettings();
+  return {
+    car_model: map['car_model'],
+    car_plate: map['car_plate'],
+    car_year: map['car_year']
+  };
+}
+
+export async function updateVehicleSettings(modelo: string, placa: string, ano: string): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['car_model', modelo]);
+  await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['car_plate', placa]);
+  await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['car_year', ano]);
+}
+
+// =============================================================================
+// SHIFTS
+// =============================================================================
+
+export async function insertShift(startTime: string, startKm: number): Promise<number> {
+  const db = await getDb();
+  const result = await db.runAsync(
+    'INSERT INTO shifts (start_time, start_km) VALUES (?, ?)',
+    [startTime, startKm]
+  );
+  return result.lastInsertRowId;
+}
+
+export async function getOpenShiftId(): Promise<number | null> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<{ id: number }>(
+    'SELECT id FROM shifts WHERE end_time IS NULL ORDER BY id DESC LIMIT 1'
+  );
+  return rows.length > 0 ? rows[0].id : null;
+}
+
+export async function getShiftStartKm(shiftId: number): Promise<number | null> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<{ start_km: number }>(
+    'SELECT start_km FROM shifts WHERE id = ?',
+    [shiftId]
+  );
+  return rows.length > 0 ? rows[0].start_km : null;
+}
+
+export async function updateShiftEnd(shiftId: number, endTime: string, endKm: number): Promise<void> {
+  const db = await getDb();
+  await db.runAsync(
+    'UPDATE shifts SET end_time = ?, end_km = ? WHERE id = ?',
+    [endTime, endKm, shiftId]
+  );
+}
+
+// =============================================================================
+// RIDES
+// =============================================================================
+
+export async function insertRide(
+  shiftId: number,
+  platform: string,
+  amount: number,
+  rideCount: number,
+  timestamp: string
+): Promise<void> {
+  const db = await getDb();
+  await db.runAsync(
+    'INSERT INTO rides (shift_id, platform, amount, ride_count, timestamp) VALUES (?, ?, ?, ?, ?)',
+    [shiftId, platform, amount, rideCount, timestamp]
+  );
+}
+
+// =============================================================================
+// FUEL LOGS
+// =============================================================================
+
+export async function insertFuelLog(
+  date: string,
+  currentKm: number,
+  liters: number,
+  totalPaid: number,
+  pricePerLiter: number,
+  isFullTank: boolean
+): Promise<void> {
+  const db = await getDb();
+  await db.runAsync(
+    `INSERT INTO fuel_logs (date, current_km, liters, total_paid, price_per_liter, is_full_tank)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [date, currentKm, liters, totalPaid, pricePerLiter, isFullTank ? 1 : 0]
+  );
+}
+
+// =============================================================================
+// EXPENSES
+// =============================================================================
+
+export async function getExpensesByMonth(mesAlvo: string): Promise<ExpenseRow[]> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<ExpenseRow>(
+    "SELECT * FROM expenses WHERE strftime('%Y-%m', date) = ? ORDER BY date DESC",
+    [mesAlvo]
+  );
+  return rows;
+}
+
+export async function insertExpense(
+  category: string,
+  description: string,
+  amount: number,
+  date: string,
+  isPersonal: boolean
+): Promise<void> {
+  const db = await getDb();
+  await db.runAsync(
+    'INSERT INTO expenses (category, description, amount, date, is_personal) VALUES (?, ?, ?, ?, ?)',
+    [category, description, amount, date, isPersonal ? 1 : 0]
+  );
+}
+
+export async function deleteExpense(id: number): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('DELETE FROM expenses WHERE id = ?', [id]);
+}
+
+// =============================================================================
+// MAINTENANCE
+// =============================================================================
+
+export async function getMaintenanceReminders(): Promise<MaintenanceReminder[]> {
+  const db = await getDb();
+  return db.getAllAsync<MaintenanceReminder>('SELECT * FROM maintenance_reminders');
+}
+
+export async function updateMaintenanceReminder(
+  id: number,
+  lastKm: number,
+  intervalKm: number,
+  notes: string
+): Promise<void> {
+  const db = await getDb();
+  await db.runAsync(
+    'UPDATE maintenance_reminders SET last_km = ?, interval_km = ?, notes = ? WHERE id = ?',
+    [lastKm, intervalKm, notes, id]
+  );
+}
+
+// =============================================================================
+// DASHBOARD (DataContext)
+// =============================================================================
+
+export async function getDashboardData(): Promise<DashboardData> {
+  const db = await getDb();
+
+  const settingsResult = await db.getAllAsync<SettingsRow>('SELECT key, value FROM settings');
+  const settingsMap = settingsResult.reduce<SettingsMap>((acc, curr) => ({ ...acc, [curr.key]: curr.value }), {});
+
+  const turnoResult = await db.getAllAsync<{ id: number }>(
+    'SELECT id FROM shifts WHERE end_time IS NULL ORDER BY id DESC LIMIT 1'
+  );
+  const turnoAbertoId = turnoResult.length > 0 ? turnoResult[0].id : null;
+
+  const kmResult = await db.getAllAsync<{ max_km: number }>(
+    'SELECT MAX(MAX(start_km), MAX(COALESCE(end_km, 0))) as max_km FROM shifts'
+  );
+  let kmAtual = kmResult[0]?.max_km ?? 0;
+  if (kmAtual === 0) {
+    kmAtual = parseFloat(settingsMap['km_atual'] ?? '0');
+  }
+
+  const combResult = await db.getAllAsync<{ preco: number }>(
+    'SELECT price_per_liter as preco FROM fuel_logs ORDER BY id DESC LIMIT 1'
+  );
+  const precoGasolinaMedio = combResult[0]?.preco ?? 0;
+
+  const caixaResult = await db.getAllAsync<{ total: number }>(`
+    SELECT SUM(amount) as total FROM rides
+    WHERE strftime('%Y-%m', timestamp) = strftime('%Y-%m', 'now')
+  `);
+  const receitaBruta = caixaResult[0]?.total ?? 0;
+
+  const fuelResult = await db.getAllAsync<{ total: number }>(`
+    SELECT SUM(total_paid) as total FROM fuel_logs
+    WHERE strftime('%Y-%m', date) = strftime('%Y-%m', 'now')
+  `);
+  const custoCombustivel = fuelResult[0]?.total ?? 0;
+
+  const despCarroRes = await db.getAllAsync<{ total: number }>(`
+    SELECT SUM(amount) as total FROM expenses
+    WHERE strftime('%Y-%m', date) = strftime('%Y-%m', 'now') AND (is_personal = 0 OR is_personal IS NULL)
+  `);
+  const despesasCarro = despCarroRes[0]?.total ?? 0;
+
+  const despPessoalRes = await db.getAllAsync<{ total: number }>(`
+    SELECT SUM(amount) as total FROM expenses
+    WHERE strftime('%Y-%m', date) = strftime('%Y-%m', 'now') AND is_personal = 1
+  `);
+  const despesasPessoais = despPessoalRes[0]?.total ?? 0;
+
+  const gastosCarroTotal = custoCombustivel + despesasCarro;
+  const lucroOperacional = receitaBruta - gastosCarroTotal;
+  const saldoCaixa = lucroOperacional - despesasPessoais;
+
+  const tanquesCheios = await db.getAllAsync<{ id: number; current_km: number }>(
+    'SELECT id, current_km FROM fuel_logs WHERE is_full_tank = 1 ORDER BY current_km DESC LIMIT 2'
+  );
+  let consumoCalculado = 0;
+  if (tanquesCheios.length >= 2) {
+    const dist = tanquesCheios[0].current_km - tanquesCheios[1].current_km;
+    const litrosRes = await db.getAllAsync<{ total: number }>(
+      'SELECT SUM(liters) as total FROM fuel_logs WHERE id > ? AND id <= ?',
+      [tanquesCheios[1].id, tanquesCheios[0].id]
+    );
+    const litros = litrosRes[0]?.total ?? 0;
+    if (litros > 0) consumoCalculado = parseFloat((dist / litros).toFixed(1));
+  }
+
+  const horasResult = await db.getAllAsync<{ total: number }>(`
+    SELECT SUM((julianday(end_time) - julianday(start_time)) * 24) as total FROM shifts
+    WHERE strftime('%Y-%m', start_time) = strftime('%Y-%m', 'now') AND end_time IS NOT NULL
+  `);
+  const totalH = horasResult[0]?.total ?? 0;
+  const h = Math.floor(totalH);
+  const m = Math.round((totalH - h) * 60);
+
+  const consumoEstimado = parseFloat(settingsMap['consumo_estimado'] ?? '10.0');
+  const metaMensal = parseFloat(settingsMap['meta_mensal'] ?? '3000');
+  const custoPrevisto = parseFloat(settingsMap['custo_previsto'] ?? '0.30');
+
+  return {
+    turnoAbertoId,
+    kmAtual,
+    consumoMedio: consumoCalculado,
+    consumoEstimado,
+    precoGasolinaMedio,
+    metaMensal,
+    faturamento: receitaBruta,
+    lucroOperacional,
+    gastosCarro: gastosCarroTotal,
+    gastosPessoais: despesasPessoais,
+    saldoCaixa,
+    horasTrabalhadasMes: `${h}h ${m.toString().padStart(2, '0')}m`,
+    custoPrevisto
+  };
+}
+
+// =============================================================================
+// FINANCEIRO (mês específico)
+// =============================================================================
+
+export async function getFinancialDataByMonth(mesAlvo: string): Promise<FinancialMonthData> {
+  const db = await getDb();
+
+  const shifts = await db.getAllAsync<ShiftSummary & { platforms: string | null }>(`
+    SELECT s.id, s.start_time as date,
+    (SELECT SUM(amount) FROM rides WHERE shift_id = s.id) as amount,
+    (SELECT GROUP_CONCAT(DISTINCT platform) FROM rides WHERE shift_id = s.id) as platforms,
+    (s.end_km - s.start_km) || 'km • ' || (SELECT COUNT(*) FROM rides WHERE shift_id = s.id) || ' viagens' as details
+    FROM shifts s
+    WHERE s.end_time IS NOT NULL AND strftime('%Y-%m', s.start_time) = ?
+  `, [mesAlvo]);
+
+  const expenses = await db.getAllAsync<ExpenseForExtract>(`
+    SELECT id, date, amount, category as description, description as details, is_personal
+    FROM expenses
+    WHERE strftime('%Y-%m', date) = ?
+  `, [mesAlvo]);
+
+  const fuelLogs = await db.getAllAsync<FuelLogSummary>(`
+    SELECT id, date, total_paid as amount, 'Abastecimento' as description,
+    liters || 'L • R$ ' || printf('%.2f', price_per_liter) || '/L' as details
+    FROM fuel_logs
+    WHERE strftime('%Y-%m', date) = ?
+  `, [mesAlvo]);
+
+  const platformTotals = await db.getAllAsync<PlatformTotal>(`
+    SELECT platform, SUM(amount) as total
+    FROM rides
+    WHERE strftime('%Y-%m', timestamp) = ?
+    GROUP BY platform
+    ORDER BY total DESC
+  `, [mesAlvo]);
+
+  return {
+    shifts,
+    expenses,
+    fuelLogs,
+    platformTotals
+  };
+}
+
+// =============================================================================
+// LUCRATIVIDADE (métricas agrupadas por data)
+// =============================================================================
+
+/** Receita agrupada por dia no mês (via rides.timestamp) */
+export async function getReceitaPorDia(mesAlvo: string): Promise<{ date: string; total: number }[]> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<{ date: string; total: number }>(
+    `SELECT date(timestamp) as date, SUM(amount) as total
+     FROM rides
+     WHERE strftime('%Y-%m', timestamp) = ?
+     GROUP BY date(timestamp)
+     ORDER BY date`,
+    [mesAlvo]
+  );
+  return rows;
+}
+
+/** Gastos de carro (combustível + despesas não pessoais) por dia */
+export async function getGastosCarroPorDia(mesAlvo: string): Promise<{ date: string; total: number }[]> {
+  const db = await getDb();
+  const fuelRows = await db.getAllAsync<{ date: string; total: number }>(
+    `SELECT date, SUM(total_paid) as total
+     FROM fuel_logs
+     WHERE strftime('%Y-%m', date) = ?
+     GROUP BY date
+     ORDER BY date`,
+    [mesAlvo]
+  );
+  const expRows = await db.getAllAsync<{ date: string; total: number }>(
+    `SELECT date, SUM(amount) as total
+     FROM expenses
+     WHERE strftime('%Y-%m', date) = ? AND (is_personal = 0 OR is_personal IS NULL)
+     GROUP BY date
+     ORDER BY date`,
+    [mesAlvo]
+  );
+  const fuelMap = new Map(fuelRows.map(r => [r.date, r.total]));
+  const expMap = new Map(expRows.map(r => [r.date, r.total]));
+  const allDates = new Set([...fuelMap.keys(), ...expMap.keys()]);
+  return Array.from(allDates)
+    .sort()
+    .map(date => ({
+      date,
+      total: (fuelMap.get(date) ?? 0) + (expMap.get(date) ?? 0)
+    }));
+}
+
+/** Gastos pessoais por dia */
+export async function getGastosPessoaisPorDia(mesAlvo: string): Promise<{ date: string; total: number }[]> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<{ date: string; total: number }>(
+    `SELECT date, SUM(amount) as total
+     FROM expenses
+     WHERE strftime('%Y-%m', date) = ? AND is_personal = 1
+     GROUP BY date
+     ORDER BY date`,
+    [mesAlvo]
+  );
+  return rows;
+}
+
+/** Métricas consolidadas por dia para o mês */
+export async function getMetricasLucratividadePorDia(mesAlvo: string): Promise<MetricaDiaria[]> {
+  const [receitas, gastosCarro, gastosPessoais] = await Promise.all([
+    getReceitaPorDia(mesAlvo),
+    getGastosCarroPorDia(mesAlvo),
+    getGastosPessoaisPorDia(mesAlvo)
+  ]);
+
+  const receitaMap = new Map(receitas.map(r => [r.date, r.total]));
+  const gastosCarroMap = new Map(gastosCarro.map(g => [g.date, g.total]));
+  const gastosPessoaisMap = new Map(gastosPessoais.map(g => [g.date, g.total]));
+
+  const allDates = new Set([
+    ...receitaMap.keys(),
+    ...gastosCarroMap.keys(),
+    ...gastosPessoaisMap.keys()
+  ]);
+
+  return Array.from(allDates)
+    .sort()
+    .map(date => {
+      const rec = receitaMap.get(date) ?? 0;
+      const gc = gastosCarroMap.get(date) ?? 0;
+      const gp = gastosPessoaisMap.get(date) ?? 0;
+      const lucroOp = rec - gc;
+      const saldoCaixa = lucroOp - gp;
+      const dia = parseInt(date.split('-')[2], 10);
+      return {
+        date,
+        dia,
+        receita: rec,
+        gastosCarro: gc,
+        gastosPessoais: gp,
+        lucroOperacional: lucroOp,
+        saldoCaixa
+      };
+    });
+}
+
+/** Gera lista de meses YYYY-MM (mês atual e N-1 anteriores) */
+function gerarMesesRecentes(quantidadeMeses: number): string[] {
+  const meses: string[] = [];
+  const hoje = new Date();
+  for (let i = quantidadeMeses - 1; i >= 0; i--) {
+    const d = new Date(hoje.getFullYear(), hoje.getMonth() - i, 1);
+    const mes = `${d.getFullYear()}-${(d.getMonth() + 1).toString().padStart(2, '0')}`;
+    meses.push(mes);
+  }
+  return meses;
+}
+
+/** Métricas consolidadas por mês (últimos N meses) */
+export async function getMetricasLucratividadePorMes(quantidadeMeses: number): Promise<MetricaMensal[]> {
+  const db = await getDb();
+  const meses = gerarMesesRecentes(quantidadeMeses);
+  const result: MetricaMensal[] = [];
+
+  for (const mes of meses) {
+    const [recRes, fuelRes, expCarroRes, expPessoalRes] = await Promise.all([
+      db.getAllAsync<{ total: number }>(
+        `SELECT COALESCE(SUM(amount), 0) as total FROM rides WHERE strftime('%Y-%m', timestamp) = ?`,
+        [mes]
+      ),
+      db.getAllAsync<{ total: number }>(
+        `SELECT COALESCE(SUM(total_paid), 0) as total FROM fuel_logs WHERE strftime('%Y-%m', date) = ?`,
+        [mes]
+      ),
+      db.getAllAsync<{ total: number }>(
+        `SELECT COALESCE(SUM(amount), 0) as total FROM expenses WHERE strftime('%Y-%m', date) = ? AND (is_personal = 0 OR is_personal IS NULL)`,
+        [mes]
+      ),
+      db.getAllAsync<{ total: number }>(
+        `SELECT COALESCE(SUM(amount), 0) as total FROM expenses WHERE strftime('%Y-%m', date) = ? AND is_personal = 1`,
+        [mes]
+      )
+    ]);
+
+    const receita = recRes[0]?.total ?? 0;
+    const combustivel = fuelRes[0]?.total ?? 0;
+    const despesasCarro = expCarroRes[0]?.total ?? 0;
+    const gastosPessoais = expPessoalRes[0]?.total ?? 0;
+    const gastosCarro = combustivel + despesasCarro;
+    const lucroOperacional = receita - gastosCarro;
+    const saldoCaixa = lucroOperacional - gastosPessoais;
+
+    const [ano, m] = mes.split('-');
+    const mesFormatado = new Date(parseInt(ano, 10), parseInt(m, 10) - 1, 1)
+      .toLocaleDateString('pt-BR', { month: 'short', year: '2-digit' });
+
+    result.push({
+      mes,
+      mesFormatado,
+      receita,
+      gastosCarro,
+      gastosPessoais,
+      lucroOperacional,
+      saldoCaixa
+    });
+  }
+
+  return result;
+}
+
+/** Dados completos para a tela de Lucratividade */
+export async function getLucratividadeData(
+  mesAlvo: string,
+  opts?: { incluirMesesAnteriores?: number }
+): Promise<LucratividadeData> {
+  const [metricasPorDia, metricasPorMes] = await Promise.all([
+    getMetricasLucratividadePorDia(mesAlvo),
+    getMetricasLucratividadePorMes(opts?.incluirMesesAnteriores ?? 6)
+  ]);
+
+  const receita = metricasPorDia.reduce((acc, m) => acc + m.receita, 0);
+  const gastosCarro = metricasPorDia.reduce((acc, m) => acc + m.gastosCarro, 0);
+  const gastosPessoais = metricasPorDia.reduce((acc, m) => acc + m.gastosPessoais, 0);
+  const lucroOperacional = receita - gastosCarro;
+  const saldoCaixa = lucroOperacional - gastosPessoais;
+
+  return {
+    metricasPorDia,
+    metricasPorMes,
+    resumoMes: {
+      receita,
+      gastosCarro,
+      gastosPessoais,
+      lucroOperacional,
+      saldoCaixa
+    }
+  };
+}
+
+// =============================================================================
+// RESET
+// =============================================================================
+
+export async function resetFinancialData(): Promise<void> {
+  const db = await getDb();
+  await db.execAsync(`
+    DELETE FROM rides;
+    DELETE FROM shifts;
+    DELETE FROM fuel_logs;
+    DELETE FROM expenses;
+  `);
+}
+
+/** Reset completo: apaga todos os dados e reseta o app como se nunca tivesse sido usado */
+export async function resetFullDatabase(): Promise<void> {
+  const db = await getDb();
+  await db.execAsync(`
+    DELETE FROM rides;
+    DELETE FROM shifts;
+    DELETE FROM fuel_logs;
+    DELETE FROM expenses;
+    DELETE FROM maintenance_reminders;
+    DELETE FROM settings;
+  `);
+  await db.execAsync(`
+    INSERT OR IGNORE INTO db_version (id, version) VALUES (1, 3);
+    INSERT OR IGNORE INTO settings (key, value) VALUES ('meta_mensal', '3000');
+    INSERT OR IGNORE INTO settings (key, value) VALUES ('consumo_estimado', '10.0');
+    INSERT OR IGNORE INTO settings (key, value) VALUES ('custo_previsto', '0.30');
+    INSERT OR IGNORE INTO maintenance_reminders (id, title, last_km, interval_km, notes) VALUES
+    (1, 'Troca de Óleo e Filtro', 0, 10000, ''),
+    (2, 'Rodízio de Pneus', 0, 10000, ''),
+    (3, 'Correia Dentada', 0, 50000, '');
+  `);
+}
+
+// =============================================================================
+// EXPORT BACKUP
+// =============================================================================
+
+const TABLE_NAMES = ['db_version', 'settings', 'shifts', 'rides', 'fuel_logs', 'expenses', 'maintenance_reminders'];
+
+export interface DatabaseBackup {
+  exportedAt: string;
+  version: number;
+  tables: Record<string, unknown[]>;
+}
+
+export async function exportDatabaseBackup(): Promise<string> {
+  const db = await getDb();
+  const tables: Record<string, unknown[]> = {};
+
+  for (const tableName of TABLE_NAMES) {
+    try {
+      const rows = await db.getAllAsync(`SELECT * FROM ${tableName}`);
+      tables[tableName] = rows as unknown[];
+    } catch {
+      tables[tableName] = [];
+    }
+  }
+
+  const backup: DatabaseBackup = {
+    exportedAt: new Date().toISOString(),
+    version: 3,
+    tables
+  };
+
+  const json = JSON.stringify(backup, null, 2);
+  const fileName = `uberlucrativo-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  const FileSystem = await import('expo-file-system/legacy');
+  const Sharing = await import('expo-sharing');
+
+  const dir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory ?? '';
+  const filePath = `${dir}${fileName}`;
+  await FileSystem.writeAsStringAsync(filePath, json, { encoding: 'utf8' });
+
+  const isAvailable = await Sharing.isAvailableAsync();
+  if (!isAvailable) {
+    throw new Error('Compartilhamento não disponível neste dispositivo.');
+  }
+
+  await Sharing.shareAsync(filePath, {
+    mimeType: 'application/json',
+    dialogTitle: 'Exportar backup - Uber Lucrativo'
+  });
+
+  return filePath;
+}

@@ -1,23 +1,28 @@
 import { colors } from '@/constants/AppColors';
 import { useData } from '@/contexts/DataContext';
+import { insertFuelLog } from '@/database/services';
+import { parseMoney } from '@/utils/parseMoney';
 import { useRouter } from 'expo-router';
-import * as SQLite from 'expo-sqlite';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
 
 export default function AbastecerScreen() {
   const router = useRouter();
   const { atualizarDados, dados } = useData();
 
-  const [kmAtual, setKmAtual] = useState(dados.kmAtual.toString());
+  const [kmAtual, setKmAtual] = useState('');
   const [litros, setLitros] = useState('');
   const [valorTotal, setValorTotal] = useState('');
   const [tanqueCheio, setTanqueCheio] = useState(true);
   const [salvando, setSalvando] = useState(false);
 
+  useEffect(() => {
+    setKmAtual(dados.kmAtual.toString());
+  }, [dados.kmAtual]);
+
   const getPrecoPorLitro = () => {
-    const l = parseFloat(litros.replace(',', '.'));
-    const v = parseFloat(valorTotal.replace(',', '.'));
+    const l = parseMoney(litros);
+    const v = parseMoney(valorTotal);
     if (!l || !v) return "0.00";
     return (v / l).toFixed(3);
   };
@@ -31,17 +36,18 @@ export default function AbastecerScreen() {
     setSalvando(true);
 
     try {
-      const db = await SQLite.openDatabaseAsync('uberlucrativo.db');
-
-      const litrosNum = parseFloat(litros.replace(',', '.'));
-      const totalNum = parseFloat(valorTotal.replace(',', '.'));
+      const litrosNum = parseMoney(litros);
+      const totalNum = parseMoney(valorTotal);
       const precoCalculado = totalNum / litrosNum;
-      const kmNum = parseInt(kmAtual);
+      const kmNum = parseInt(kmAtual, 10);
 
-      await db.runAsync(
-        `INSERT INTO fuel_logs (date, current_km, liters, total_paid, price_per_liter, is_full_tank) 
-         VALUES (?, ?, ?, ?, ?, ?)`,
-        [new Date().toISOString(), kmNum, litrosNum, totalNum, precoCalculado, tanqueCheio ? 1 : 0]
+      await insertFuelLog(
+        new Date().toISOString(),
+        kmNum,
+        litrosNum,
+        totalNum,
+        precoCalculado,
+        tanqueCheio
       );
 
       console.log("⛽ Abastecimento salvo!");
@@ -74,11 +80,11 @@ export default function AbastecerScreen() {
           value={kmAtual}
           onChangeText={setKmAtual}
           keyboardType="numeric"
-          placeholderTextColor="#666"
+          placeholderTextColor={colors.muted}
         />
 
         <View style={styles.row}>
-          <View style={{ flex: 1, marginRight: 10 }}>
+          <View style={[styles.inputHalf, { marginRight: 10 }]}>
             <Text style={styles.label}>Valor Total (R$)</Text>
             <TextInput
               style={styles.input}
@@ -86,10 +92,10 @@ export default function AbastecerScreen() {
               onChangeText={setValorTotal}
               keyboardType="numeric"
               placeholder="Ex: 200.00"
-              placeholderTextColor="#666"
+              placeholderTextColor={colors.muted}
             />
           </View>
-          <View style={{ flex: 1 }}>
+          <View style={styles.inputHalf}>
             <Text style={styles.label}>Litros</Text>
             <TextInput
               style={styles.input}
@@ -97,7 +103,7 @@ export default function AbastecerScreen() {
               onChangeText={setLitros}
               keyboardType="numeric"
               placeholder="Ex: 35.5"
-              placeholderTextColor="#666"
+              placeholderTextColor={colors.muted}
             />
           </View>
         </View>
@@ -112,8 +118,8 @@ export default function AbastecerScreen() {
           <Switch
             value={tanqueCheio}
             onValueChange={setTanqueCheio}
-            trackColor={{ false: "#767577", true: "#4CD137" }}
-            thumbColor={tanqueCheio ? "#fff" : "#f4f3f4"}
+            trackColor={{ false: colors.switchTrack, true: colors.primary }}
+            thumbColor={tanqueCheio ? colors.text : colors.switchThumbOff}
           />
         </View>
         <Text style={styles.hint}>
@@ -141,22 +147,103 @@ export default function AbastecerScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#121212', padding: 20 },
-  header: { marginTop: 20, marginBottom: 30 },
-  title: { fontSize: 28, fontWeight: 'bold', color: '#fff' },
-  subtitle: { fontSize: 16, color: '#aaa', marginTop: 5 },
-  card: { backgroundColor: '#1E1E1E', borderRadius: 12, padding: 20, marginBottom: 30 },
-  label: { color: '#fff', marginBottom: 8, fontSize: 14, fontWeight: '600' },
-  input: { backgroundColor: '#333', color: '#fff', borderRadius: 8, padding: 15, marginBottom: 20, fontSize: 18, borderWidth: 1, borderColor: '#444' },
-  row: { flexDirection: 'row' },
-  infoBox: { backgroundColor: '#252525', padding: 15, borderRadius: 8, marginBottom: 20, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  infoLabel: { color: '#aaa' },
-  infoValue: { color: '#4CD137', fontWeight: 'bold', fontSize: 18 },
-  switchRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
-  switchLabel: { color: '#fff', fontSize: 18 },
-  hint: { color: '#aaa', fontSize: 12, fontStyle: 'italic' },
-  button: { backgroundColor: colors.warning, padding: 18, borderRadius: 12, alignItems: 'center', marginBottom: 15 },
-  buttonText: { color: '#000', fontSize: 18, fontWeight: 'bold' },
-  cancelButton: { alignItems: 'center', padding: 10 },
-  cancelText: { color: '#aaa', fontSize: 16 }
+  container: {
+    flex: 1,
+    backgroundColor: colors.background,
+    padding: 20,
+  },
+  header: {
+    marginTop: 20,
+    marginBottom: 30,
+  },
+  title: {
+    fontSize: 28,
+    fontWeight: 'bold',
+    color: colors.text,
+  },
+  subtitle: {
+    fontSize: 16,
+    color: colors.textSecondary,
+    marginTop: 5,
+  },
+  card: {
+    backgroundColor: colors.surface,
+    borderRadius: 12,
+    padding: 20,
+    marginBottom: 30,
+  },
+  label: {
+    color: colors.text,
+    marginBottom: 8,
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  input: {
+    backgroundColor: colors.inputBackground,
+    color: colors.text,
+    borderRadius: 8,
+    padding: 15,
+    marginBottom: 20,
+    fontSize: 18,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  row: {
+    flexDirection: 'row',
+  },
+  inputHalf: {
+    flex: 1,
+  },
+  infoBox: {
+    backgroundColor: colors.surfaceElevated,
+    padding: 15,
+    borderRadius: 8,
+    marginBottom: 20,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  infoLabel: {
+    color: colors.textSecondary,
+  },
+  infoValue: {
+    color: colors.primary,
+    fontWeight: 'bold',
+    fontSize: 18,
+  },
+  switchRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  switchLabel: {
+    color: colors.text,
+    fontSize: 18,
+  },
+  hint: {
+    color: colors.textSecondary,
+    fontSize: 12,
+    fontStyle: 'italic',
+  },
+  button: {
+    backgroundColor: colors.warning,
+    padding: 18,
+    borderRadius: 12,
+    alignItems: 'center',
+    marginBottom: 15,
+  },
+  buttonText: {
+    color: colors.textOnPrimary,
+    fontSize: 18,
+    fontWeight: 'bold',
+  },
+  cancelButton: {
+    alignItems: 'center',
+    padding: 10,
+  },
+  cancelText: {
+    color: colors.textSecondary,
+    fontSize: 16,
+  },
 });

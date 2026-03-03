@@ -146,5 +146,24 @@ export async function initializeDatabase() {
     currentVersion = 2;
   }
 
+  // --- MIGRAÇÃO PARA V3 (Onboarding, Nome, Custo Previsto) ---
+  if (currentVersion < 3) {
+    console.log("🛠️ Aplicando migração V3 (onboarding, custo previsto)...");
+
+    await db.execAsync(`
+      INSERT OR IGNORE INTO settings (key, value) VALUES ('custo_previsto', '0.30');
+    `);
+
+    const countShifts = await db.getFirstAsync<{ n: number }>('SELECT COUNT(*) as n FROM shifts');
+    if ((countShifts?.n ?? 0) > 0) {
+      await db.runAsync(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('onboarding_completed', '1')"
+      );
+    }
+
+    await db.runAsync('UPDATE db_version SET version = 3 WHERE id = 1');
+    currentVersion = 3;
+  }
+
   console.log("✅ Banco de Dados Pronto e Verificado!");
 }

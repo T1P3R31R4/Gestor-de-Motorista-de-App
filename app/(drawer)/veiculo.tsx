@@ -1,8 +1,11 @@
 import { colors } from '@/constants/AppColors';
 import { useData } from '@/contexts/DataContext';
+import {
+  getVehicleSettings,
+  updateVehicleSettings
+} from '@/database/services';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from 'expo-router';
-import * as SQLite from 'expo-sqlite';
 import React, { useCallback, useState } from 'react';
 import { Alert, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 
@@ -15,14 +18,10 @@ export default function VeiculoScreen() {
 
   const carregarDadosVeiculo = async () => {
     try {
-      const db = await SQLite.openDatabaseAsync('uberlucrativo.db');
-      const result = await db.getAllAsync<{ key: string, value: string }>('SELECT key, value FROM settings');
-
-      const map = result.reduce((acc, curr) => ({ ...acc, [curr.key]: curr.value }), {} as any);
-
-      if (map['car_model']) setModelo(map['car_model']);
-      if (map['car_plate']) setPlaca(map['car_plate']);
-      if (map['car_year']) setAno(map['car_year']);
+      const settings = await getVehicleSettings();
+      if (settings.car_model) setModelo(settings.car_model);
+      if (settings.car_plate) setPlaca(settings.car_plate);
+      if (settings.car_year) setAno(settings.car_year);
     } catch (error) {
       console.error("Erro ao carregar veículo:", error);
     }
@@ -37,13 +36,8 @@ export default function VeiculoScreen() {
   const handleSalvar = async () => {
     setLoading(true);
     try {
-      const db = await SQLite.openDatabaseAsync('uberlucrativo.db');
-
-      await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['car_model', modelo]);
-      await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['car_plate', placa]);
-      await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['car_year', ano]);
-
-      await atualizarDados(); // Atualiza qualquer contexto que dependa disso
+      await updateVehicleSettings(modelo, placa, ano);
+      await atualizarDados();
       Alert.alert("Sucesso", "Dados do veículo atualizados! 🚘");
     } catch (error) {
       console.error(error);
@@ -74,12 +68,12 @@ export default function VeiculoScreen() {
         {/* Estatísticas Rápidas */}
         <View style={styles.statsRow}>
           <View style={styles.statBox}>
-            <Ionicons name="speedometer-outline" size={24} color="#aaa" />
+            <Ionicons name="speedometer-outline" size={24} color={colors.textSecondary} />
             <Text style={styles.statLabel}>Odômetro</Text>
             <Text style={styles.statValue}>{dados.kmAtual} Km</Text>
           </View>
           <View style={styles.statBox}>
-            <Ionicons name="flask-outline" size={24} color="#aaa" />
+            <Ionicons name="flask-outline" size={24} color={colors.textSecondary} />
             <Text style={styles.statLabel}>Consumo Médio</Text>
             <Text style={styles.statValue}>
               {dados.consumoMedio > 0 ? dados.consumoMedio : dados.consumoEstimado} Km/L
@@ -95,7 +89,7 @@ export default function VeiculoScreen() {
             value={modelo}
             onChangeText={setModelo}
             placeholder="Ex: Onix Plus 1.0 Turbo"
-            placeholderTextColor="#555"
+            placeholderTextColor={colors.muted}
           />
 
           <Text style={styles.label}>Placa</Text>
@@ -104,7 +98,7 @@ export default function VeiculoScreen() {
             value={placa}
             onChangeText={(t) => setPlaca(t.toUpperCase())}
             placeholder="Ex: ABC-1234"
-            placeholderTextColor="#555"
+            placeholderTextColor={colors.muted}
             maxLength={8}
           />
 
@@ -115,7 +109,7 @@ export default function VeiculoScreen() {
             onChangeText={setAno}
             keyboardType="numeric"
             placeholder="Ex: 2023"
-            placeholderTextColor="#555"
+            placeholderTextColor={colors.muted}
             maxLength={4}
           />
 
@@ -130,49 +124,99 @@ export default function VeiculoScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#121212', padding: 20 },
-  header: { marginTop: 10, marginBottom: 20 },
-  title: { fontSize: 28, fontWeight: 'bold', color: '#fff' },
-  subtitle: { fontSize: 14, color: '#aaa' },
-
+  container: {
+    flex: 1,
+    backgroundColor: colors.background,
+    padding: 20,
+  },
+  header: {
+    marginTop: 10,
+    marginBottom: 20,
+  },
+  title: {
+    fontSize: 28,
+    fontWeight: 'bold',
+    color: colors.text,
+  },
+  subtitle: {
+    fontSize: 14,
+    color: colors.textSecondary,
+  },
   carCard: {
-    backgroundColor: '#1E1E1E',
+    backgroundColor: colors.surface,
     borderRadius: 16,
     padding: 20,
     flexDirection: 'row',
     alignItems: 'center',
     marginBottom: 20,
     borderWidth: 1,
-    borderColor: '#333'
+    borderColor: colors.borderLight,
   },
-  carInfo: { marginLeft: 20 },
-  carName: { color: '#fff', fontSize: 22, fontWeight: 'bold' },
-  carPlate: { color: '#aaa', fontSize: 16, marginTop: 5, letterSpacing: 1 },
-
-  statsRow: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 30 },
+  carInfo: {
+    marginLeft: 20,
+  },
+  carName: {
+    color: colors.text,
+    fontSize: 22,
+    fontWeight: 'bold',
+  },
+  carPlate: {
+    color: colors.textSecondary,
+    fontSize: 16,
+    marginTop: 5,
+    letterSpacing: 1,
+  },
+  statsRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginBottom: 30,
+  },
   statBox: {
     flex: 1,
-    backgroundColor: '#1E1E1E',
+    backgroundColor: colors.surface,
     padding: 15,
     borderRadius: 12,
     alignItems: 'center',
-    marginHorizontal: 5
+    marginHorizontal: 5,
   },
-  statLabel: { color: '#666', fontSize: 12, marginTop: 5 },
-  statValue: { color: '#4CD137', fontSize: 16, fontWeight: 'bold', marginTop: 2 },
-
-  form: { gap: 15 },
-  label: { color: '#aaa', fontSize: 14, marginLeft: 5 },
+  statLabel: {
+    color: colors.muted,
+    fontSize: 12,
+    marginTop: 5,
+  },
+  statValue: {
+    color: colors.primary,
+    fontSize: 16,
+    fontWeight: 'bold',
+    marginTop: 2,
+  },
+  form: {
+    gap: 15,
+  },
+  label: {
+    color: colors.textSecondary,
+    fontSize: 14,
+    marginLeft: 5,
+  },
   input: {
-    backgroundColor: '#1E1E1E',
-    color: '#fff',
+    backgroundColor: colors.surface,
+    color: colors.text,
     borderRadius: 8,
     padding: 15,
     fontSize: 16,
     borderWidth: 1,
-    borderColor: '#333'
+    borderColor: colors.borderLight,
   },
-
-  button: { backgroundColor: colors.primary, padding: 18, borderRadius: 12, alignItems: 'center', marginTop: 10 },
-  buttonText: { color: '#000', fontSize: 16, fontWeight: 'bold' }
+  button: {
+    backgroundColor: colors.primary,
+    padding: 18,
+    borderRadius: 12,
+    alignItems: 'center',
+    marginTop: 10,
+  },
+  buttonText: {
+    color: colors.textOnPrimary,
+    fontSize: 16,
+    fontWeight: 'bold',
+  },
 });

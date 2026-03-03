@@ -2,9 +2,9 @@
   "expo": {
     "name": "GestorMotorista",
     "slug": "gestor-motorista",
+    "scheme": "gestormotorista",
     "version": "1.0.0",
     "orientation": "portrait",
-    "backgroundColor": "#121212",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
