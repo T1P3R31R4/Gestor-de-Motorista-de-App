@@ -4,7 +4,7 @@ export const colors = {
   surfaceElevated: '#2C2C2C',
   primary: '#4CD137',
   danger: '#FF4757',
-  warning: '#FFCC00',
+  warning: '#F39C12',
   personal: '#FFA502',
   text: '#FFFFFF',
   textSecondary: '#AAAAAA',

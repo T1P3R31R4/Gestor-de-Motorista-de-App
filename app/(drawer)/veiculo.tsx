@@ -1,9 +1,10 @@
 import { colors } from '@/constants/AppColors';
 import { useData } from '@/contexts/DataContext';
 import {
-  getVehicleSettings,
-  updateVehicleSettings
+    getVehicleSettings,
+    updateVehicleSettings
 } from '@/database/services';
+import { logger } from '@/utils/logger';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from 'expo-router';
 import React, { useCallback, useState } from 'react';
@@ -23,7 +24,7 @@ export default function VeiculoScreen() {
       if (settings.car_plate) setPlaca(settings.car_plate);
       if (settings.car_year) setAno(settings.car_year);
     } catch (error) {
-      console.error("Erro ao carregar veículo:", error);
+      logger.error({ context: 'Veiculo.carregarDadosVeiculo', message: 'Falha ao carregar dados do veículo.', error });
     }
   };
 
@@ -40,7 +41,7 @@ export default function VeiculoScreen() {
       await atualizarDados();
       Alert.alert("Sucesso", "Dados do veículo atualizados! 🚘");
     } catch (error) {
-      console.error(error);
+      logger.error({ context: 'Veiculo.handleSalvar', message: 'Falha ao salvar dados do veículo.', error });
       Alert.alert("Erro", "Falha ao salvar dados.");
     } finally {
       setLoading(false);

@@ -1,6 +1,7 @@
 import { colors } from '@/constants/AppColors';
 import { useData } from '@/contexts/DataContext';
 import { insertShift } from '@/database/services';
+import { logger } from '@/utils/logger';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
@@ -24,13 +25,23 @@ export default function IniciarDiaScreen() {
       return;
     }
 
+    const kmInicialNum = parseInt(kmInicial, 10);
+    if (!Number.isFinite(kmInicialNum) || kmInicialNum <= 0) {
+      Alert.alert("Erro", "Quilometragem inicial inválida. Informe um valor numérico maior que zero.");
+      return;
+    }
+
+    if (kmInicialNum < dados.kmAtual) {
+      Alert.alert("Erro", "A quilometragem inicial não pode ser menor que a última quilometragem registrada.");
+      return;
+    }
+
     setSalvando(true);
 
     try {
       const dataHoraAtual = new Date().toISOString();
-      const shiftId = await insertShift(dataHoraAtual, parseInt(kmInicial, 10));
-
-      console.log("✅ Turno iniciado com sucesso! ID do Turno:", shiftId);
+      const shiftId = await insertShift(dataHoraAtual, kmInicialNum);
+      logger.info({ context: 'IniciarDia.handleIniciar', message: 'Turno iniciado com sucesso.', extra: { shiftId } });
 
       await atualizarDados();
 
@@ -42,7 +53,7 @@ export default function IniciarDiaScreen() {
       ]);
 
     } catch (error) {
-      console.error("Erro ao iniciar turno:", error);
+      logger.error({ context: 'IniciarDia.handleIniciar', message: 'Falha ao iniciar turno.', error });
       Alert.alert("Erro", "Falha ao salvar no banco de dados.");
     } finally {
       setSalvando(false);

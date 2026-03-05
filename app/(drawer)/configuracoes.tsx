@@ -1,25 +1,30 @@
 import { colors } from '@/constants/AppColors';
-import { useResetToOnboarding } from '../_layout';
-import { parseMoney } from '@/utils/parseMoney';
 import { useData } from '@/contexts/DataContext';
 import {
-  exportDatabaseBackup,
-  getAllSettings,
-  resetFullDatabase,
+    exportDatabaseBackup,
+    getAllSettings,
+    importDatabaseBackup,
+    resetFullDatabase,
 } from '@/database/services';
+import { logger } from '@/utils/logger';
+import { parseMoney } from '@/utils/parseMoney';
 import { Ionicons } from '@expo/vector-icons';
+import * as DocumentPicker from 'expo-document-picker';
+import * as FileSystem from 'expo-file-system/legacy';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { useResetToOnboarding } from '../_layout';
 
 export default function ConfiguracoesScreen() {
-  const { dados, salvarConfiguracoes, resetarBancoDeDados } = useData();
+  const { dados, salvarConfiguracoes, resetarBancoDeDados, atualizarDados } = useData();
   const resetToOnboarding = useResetToOnboarding();
   const router = useRouter();
   const [meta, setMeta] = useState('');
   const [consumo, setConsumo] = useState('');
   const [nome, setNome] = useState('');
   const [custoPrevisto, setCustoPrevisto] = useState('0.30');
+  const [minTurnosRecomendacao, setMinTurnosRecomendacao] = useState('3');
 
   useEffect(() => {
     if (dados) {
@@ -30,13 +35,17 @@ export default function ConfiguracoesScreen() {
   }, [dados]);
 
   useEffect(() => {
-    getAllSettings().then((s) => setNome(s['driver_name'] || ''));
+    getAllSettings().then((s) => {
+      setNome(s['driver_name'] || '');
+      setMinTurnosRecomendacao(s['recommendation_min_turns_window'] || '3');
+    });
   }, []);
 
   const handleSalvar = async () => {
     const metaNum = parseMoney(meta);
     const consumoNum = parseMoney(consumo);
     const custoPrevistoNum = parseMoney(custoPrevisto, 0.30);
+    const minTurnosNum = parseInt(minTurnosRecomendacao, 10);
 
     if (metaNum <= 0 || consumoNum <= 0) {
       Alert.alert('Erro', 'Digite valores válidos para meta e consumo.');
@@ -48,9 +57,15 @@ export default function ConfiguracoesScreen() {
       return;
     }
 
+    if (!Number.isFinite(minTurnosNum) || minTurnosNum < 1 || minTurnosNum > 20) {
+      Alert.alert('Erro', 'O minimo de turnos para recomendacao deve estar entre 1 e 20.');
+      return;
+    }
+
     await salvarConfiguracoes(metaNum, consumoNum, {
       driverName: nome.trim() || undefined,
       custoPrevisto: custoPrevistoNum,
+      recomendacaoMinTurnosJanela: minTurnosNum,
     });
     
     Alert.alert('Sucesso', 'Configurações salvas! 💾', [
@@ -66,11 +81,66 @@ export default function ConfiguracoesScreen() {
       await exportDatabaseBackup();
       Alert.alert('Sucesso', 'Backup exportado! Escolha onde salvar (Google Drive, arquivos, etc.)');
     } catch (error) {
-      console.error(error);
+      logger.error({ context: 'Configuracoes.handleExportarBackup', message: 'Falha ao exportar backup.', error });
       Alert.alert(
         'Erro',
         error instanceof Error ? error.message : 'Não foi possível exportar o backup.'
       );
+    }
+  };
+
+  const handleImportarBackup = async () => {
+    try {
+      const picked = await DocumentPicker.getDocumentAsync({
+        type: ['application/json', 'text/json', '*/*'],
+        copyToCacheDirectory: true,
+        multiple: false,
+      });
+
+      if (picked.canceled || !picked.assets?.length) return;
+
+      const file = picked.assets[0];
+      const content = await FileSystem.readAsStringAsync(file.uri, { encoding: 'utf8' });
+
+      Alert.alert(
+        'Restaurar backup',
+        `Arquivo selecionado: ${file.name ?? 'backup.json'}. Esta acao substitui os dados atuais. Continuar?`,
+        [
+          { text: 'Cancelar', style: 'cancel' },
+          {
+            text: 'Restaurar',
+            style: 'destructive',
+            onPress: async () => {
+              try {
+                await importDatabaseBackup(content);
+                await atualizarDados();
+                Alert.alert(
+                  'Sucesso',
+                  'Backup restaurado com sucesso. Deseja recarregar as telas agora?',
+                  [
+                    {
+                      text: 'Agora nao',
+                      style: 'cancel',
+                    },
+                    {
+                      text: 'Recarregar agora',
+                      onPress: () => {
+                        router.replace('/(drawer)');
+                      },
+                    },
+                  ]
+                );
+              } catch (error) {
+                logger.error({ context: 'Configuracoes.handleImportarBackup', message: 'Falha ao restaurar backup.', error });
+                Alert.alert('Erro', error instanceof Error ? error.message : 'Falha ao restaurar backup.');
+              }
+            },
+          },
+        ]
+      );
+    } catch (error) {
+      logger.error({ context: 'Configuracoes.handleImportarBackup', message: 'Falha ao selecionar arquivo de backup.', error });
+      Alert.alert('Erro', error instanceof Error ? error.message : 'Falha ao selecionar arquivo de backup.');
     }
   };
 
@@ -99,7 +169,7 @@ export default function ConfiguracoesScreen() {
               await resetFullDatabase();
               resetToOnboarding?.resetToOnboarding();
             } catch (error) {
-              console.error(error);
+              logger.error({ context: 'Configuracoes.handleResetCompleto', message: 'Falha ao resetar aplicativo.', error });
               Alert.alert('Erro', 'Falha ao resetar. Tente novamente.');
             }
           },
@@ -141,7 +211,7 @@ export default function ConfiguracoesScreen() {
           value={meta}
           onChangeText={setMeta}
           keyboardType="numeric"
-          placeholder="Ex: 3000"
+          placeholder="Ex: 4000"
           placeholderTextColor={colors.muted}
         />
       </View>
@@ -194,6 +264,24 @@ export default function ConfiguracoesScreen() {
         </View>
       </View>
 
+      <View style={styles.card}>
+        <View style={styles.cardHeader}>
+          <Ionicons name="stats-chart-outline" size={24} color={colors.primary} />
+          <Text style={styles.cardTitle}>Confianca da recomendacao</Text>
+        </View>
+        <Text style={styles.cardDesc}>
+          Minimo de turnos por janela de 2 horas para liberar recomendacao de horario (ultimos 30 dias).
+        </Text>
+        <TextInput
+          style={styles.input}
+          value={minTurnosRecomendacao}
+          onChangeText={setMinTurnosRecomendacao}
+          keyboardType="numeric"
+          placeholder="3"
+          placeholderTextColor={colors.muted}
+        />
+      </View>
+
       <TouchableOpacity style={styles.saveButton} onPress={handleSalvar}>
         <Text style={styles.saveButtonText}>SALVAR ALTERAÇÕES</Text>
       </TouchableOpacity>
@@ -209,6 +297,17 @@ export default function ConfiguracoesScreen() {
       </TouchableOpacity>
       <Text style={styles.dangerDesc}>
         Salva uma cópia dos seus dados em JSON para Google Drive ou onde quiser.
+      </Text>
+
+      <TouchableOpacity
+        style={[styles.dangerButton, styles.exportButton]}
+        onPress={handleImportarBackup}
+      >
+        <Ionicons name="cloud-download-outline" size={20} color={colors.primary} style={styles.dangerIcon} />
+        <Text style={[styles.dangerText, { color: colors.primary }]}>Importar backup</Text>
+      </TouchableOpacity>
+      <Text style={styles.dangerDesc}>
+        Restaura um backup JSON salvo no Drive/arquivos e sobrescreve os dados locais.
       </Text>
 
       <TouchableOpacity style={styles.dangerButton} onPress={handleResetFinanceiro}>

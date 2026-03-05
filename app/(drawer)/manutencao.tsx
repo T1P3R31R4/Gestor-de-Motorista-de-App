@@ -1,24 +1,25 @@
+import BaseModal from '@/components/BaseModal';
 import { colors } from '@/constants/AppColors';
 import { useData } from '@/contexts/DataContext';
 import type { MaintenanceReminder } from '@/database/services';
 import {
-  getMaintenanceReminders,
-  insertExpense,
-  updateMaintenanceReminder
+    getMaintenanceReminders,
+    insertExpense,
+    updateMaintenanceReminder
 } from '@/database/services';
+import { logger } from '@/utils/logger';
 import { parseMoney } from '@/utils/parseMoney';
-import BaseModal from '@/components/BaseModal';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from 'expo-router';
 import React, { useCallback, useState } from 'react';
 import {
-  Alert,
-  FlatList,
-  StyleSheet,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  View,
+    Alert,
+    FlatList,
+    StyleSheet,
+    Text,
+    TextInput,
+    TouchableOpacity,
+    View,
 } from 'react-native';
 
 type Lembrete = MaintenanceReminder;
@@ -82,7 +83,7 @@ export default function ManutencaoScreen() {
       await carregarLembretes();
       await atualizarDados();
     } catch (error) {
-      console.error(error);
+      logger.error({ context: 'Manutencao.confirmarManutencao', message: 'Falha ao registrar manutenção.', error });
       Alert.alert("Erro", "Falha ao registrar.");
     } finally {
       setLoading(false);

@@ -1,35 +1,38 @@
+import MonthSelector from '@/components/MonthSelector';
+import TransactionCard from '@/components/TransactionCard';
 import { colors } from '@/constants/AppColors';
 import { useData } from '@/contexts/DataContext';
 import {
-  deleteExpense,
-  getExpensesByMonth,
-  getMesSQL,
-  insertExpense
+    deleteExpense,
+    getExpensesByMonth,
+    getFixedCosts,
+    getMesSQL,
+    insertExpense,
+    upsertFixedCost,
 } from '@/database/services';
+import { logger } from '@/utils/logger';
 import { parseMoney } from '@/utils/parseMoney';
-import TransactionCard from '@/components/TransactionCard';
-import MonthSelector from '@/components/MonthSelector';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from 'expo-router';
 import React, { useCallback, useState } from 'react';
 import {
-  Alert,
-  FlatList,
-  KeyboardAvoidingView,
-  Platform,
-  ScrollView,
-  StyleSheet,
-  Switch,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  View,
+    Alert,
+    FlatList,
+    KeyboardAvoidingView,
+    Platform,
+    ScrollView,
+    StyleSheet,
+    Switch,
+    Text,
+    TextInput,
+    TouchableOpacity,
+    View,
 } from 'react-native';
 
 interface Despesa {
   id: number;
   category: string;
-  description: string;
+  description: string | null;
   amount: number;
   date: string;
   is_personal: boolean;
@@ -46,6 +49,9 @@ export default function DespesasScreen() {
   const [loading, setLoading] = useState(false);
   const [isPersonal, setIsPersonal] = useState(false);
   const [dataFiltro, setDataFiltro] = useState(new Date());
+  const [ipva, setIpva] = useState('');
+  const [seguro, setSeguro] = useState('');
+  const [financiamento, setFinanciamento] = useState('');
 
   const getMesFormatado = (date: Date) => {
     return date.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
@@ -57,20 +63,38 @@ export default function DespesasScreen() {
     setDataFiltro(novaData);
   };
 
-  const carregarDespesas = async () => {
+  const carregarDespesas = useCallback(async () => {
     try {
       const mesAlvo = getMesSQL(dataFiltro);
       const result = await getExpensesByMonth(mesAlvo);
       setHistorico(result.map(r => ({ ...r, is_personal: r.is_personal === 1 })));
+
+      const fixed = await getFixedCosts();
+      setIpva((fixed.find((f) => f.name === 'IPVA')?.annual_amount ?? 0).toFixed(2));
+      setSeguro((fixed.find((f) => f.name === 'Seguro')?.annual_amount ?? 0).toFixed(2));
+      setFinanciamento((fixed.find((f) => f.name === 'Financiamento')?.annual_amount ?? 0).toFixed(2));
     } catch (error) {
-      console.error(error);
+      logger.error({ context: 'Despesas.carregarDespesas', message: 'Falha ao carregar despesas.', error });
+    }
+  }, [dataFiltro]);
+
+  const salvarCustosFixos = async () => {
+    try {
+      await upsertFixedCost('IPVA', Math.max(parseMoney(ipva), 0));
+      await upsertFixedCost('Seguro', Math.max(parseMoney(seguro), 0));
+      await upsertFixedCost('Financiamento', Math.max(parseMoney(financiamento), 0));
+      await atualizarDados();
+      Alert.alert('Sucesso', 'Custos anuais atualizados.');
+    } catch (error) {
+      logger.error({ context: 'Despesas.salvarCustosFixos', message: 'Falha ao salvar custos fixos.', error });
+      Alert.alert('Erro', 'Nao foi possivel salvar os custos fixos.');
     }
   };
 
   useFocusEffect(
     useCallback(() => {
       carregarDespesas();
-    }, [dataFiltro])
+    }, [carregarDespesas])
   );
 
   const handleSalvar = async () => {
@@ -105,7 +129,7 @@ export default function DespesasScreen() {
 
       await atualizarDados();
     } catch (error) {
-      console.error(error);
+      logger.error({ context: 'Despesas.handleSalvar', message: 'Falha ao salvar despesa.', error });
       Alert.alert("Erro", "Falha ao salvar despesa.");
     } finally {
       setLoading(false);
@@ -238,6 +262,24 @@ export default function DespesasScreen() {
             <Text style={styles.emptyText}>Nenhuma despesa em {getMesFormatado(dataFiltro)}.</Text>
           }
         />
+
+        <View style={styles.fixedCostsCard}>
+          <Text style={styles.sectionTitle}>Custos Anuais/Fixos</Text>
+          <Text style={styles.fixedHelp}>Esses valores sao diluidos automaticamente para reserva diaria no Cofre.</Text>
+
+          <Text style={styles.label}>IPVA anual (R$)</Text>
+          <TextInput style={styles.input} value={ipva} onChangeText={setIpva} keyboardType="numeric" placeholder="0,00" placeholderTextColor={colors.muted} />
+
+          <Text style={styles.label}>Seguro anual (R$)</Text>
+          <TextInput style={styles.input} value={seguro} onChangeText={setSeguro} keyboardType="numeric" placeholder="0,00" placeholderTextColor={colors.muted} />
+
+          <Text style={styles.label}>Financiamento anual (R$)</Text>
+          <TextInput style={styles.input} value={financiamento} onChangeText={setFinanciamento} keyboardType="numeric" placeholder="0,00" placeholderTextColor={colors.muted} />
+
+          <TouchableOpacity style={styles.buttonSecondary} onPress={salvarCustosFixos}>
+            <Text style={styles.buttonText}>SALVAR CUSTOS FIXOS</Text>
+          </TouchableOpacity>
+        </View>
       </View>
     </KeyboardAvoidingView>
   );
@@ -367,5 +409,26 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginTop: 20,
     fontStyle: 'italic',
+  },
+  fixedCostsCard: {
+    marginTop: 12,
+    marginBottom: 20,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    borderRadius: 10,
+    backgroundColor: colors.surface,
+    padding: 14,
+  },
+  fixedHelp: {
+    color: colors.textSecondary,
+    fontSize: 12,
+    marginBottom: 8,
+  },
+  buttonSecondary: {
+    backgroundColor: colors.warning,
+    padding: 14,
+    borderRadius: 8,
+    alignItems: 'center',
+    marginTop: 8,
   },
 });

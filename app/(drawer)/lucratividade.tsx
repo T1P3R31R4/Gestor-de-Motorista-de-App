@@ -1,21 +1,24 @@
-import { colors } from '@/constants/AppColors';
-import {
-  getLucratividadeData,
-  getMesSQL,
-  MetricaDiaria,
-  MetricaMensal,
-} from '@/database/services';
 import DashboardCard from '@/components/DashboardCard';
 import MonthSelector from '@/components/MonthSelector';
+import { colors } from '@/constants/AppColors';
+import {
+    getHeatmapInsightByMonth,
+    getLucratividadeData,
+    getMesSQL,
+    HeatmapInsight,
+    MetricaDiaria,
+    MetricaMensal,
+} from '@/database/services';
+import { logger } from '@/utils/logger';
 import { useFocusEffect } from 'expo-router';
 import React, { useCallback, useState } from 'react';
 import {
-  ActivityIndicator,
-  Dimensions,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
+    ActivityIndicator,
+    Dimensions,
+    ScrollView,
+    StyleSheet,
+    Text,
+    View,
 } from 'react-native';
 import { BarChart, LineChart } from 'react-native-gifted-charts';
 
@@ -33,6 +36,7 @@ export default function LucratividadeScreen() {
   });
   const [metricasPorDia, setMetricasPorDia] = useState<MetricaDiaria[]>([]);
   const [metricasPorMes, setMetricasPorMes] = useState<MetricaMensal[]>([]);
+  const [heatmapInsight, setHeatmapInsight] = useState<HeatmapInsight | null>(null);
 
   const getMesFormatado = (date: Date) => {
     return date.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
@@ -44,27 +48,29 @@ export default function LucratividadeScreen() {
     setDataFiltro(novaData);
   };
 
-  const carregarDados = async () => {
+  const carregarDados = useCallback(async () => {
     try {
       setLoading(true);
       const mesAlvo = getMesSQL(dataFiltro);
       const dados = await getLucratividadeData(mesAlvo, {
         incluirMesesAnteriores: 6,
       });
+      const insight = await getHeatmapInsightByMonth(mesAlvo);
       setResumo(dados.resumoMes);
       setMetricasPorDia(dados.metricasPorDia);
       setMetricasPorMes(dados.metricasPorMes);
+      setHeatmapInsight(insight);
     } catch (error) {
-      console.error(error);
+      logger.error({ context: 'Lucratividade.carregarDados', message: 'Falha ao carregar dados de lucratividade.', error });
     } finally {
       setLoading(false);
     }
-  };
+  }, [dataFiltro]);
 
   useFocusEffect(
     useCallback(() => {
       carregarDados();
-    }, [dataFiltro])
+    }, [carregarDados])
   );
 
   const dadosLinhaLucro = metricasPorDia.map((m) => ({
@@ -149,6 +155,19 @@ export default function LucratividadeScreen() {
           </View>
 
           <View style={styles.chartContainer}>
+            <Text style={styles.chartTitle}>Mapa de Calor Financeiro</Text>
+            {heatmapInsight ? (
+              <View>
+                <Text style={styles.heatText}>{heatmapInsight.insightText}</Text>
+                <Text style={styles.heatSub}>Melhor janela: {heatmapInsight.bestWindow} (R$ {heatmapInsight.bestAvgPerHour.toFixed(2)}/h)</Text>
+                <Text style={styles.heatSub}>Pior janela: {heatmapInsight.worstWindow} (R$ {heatmapInsight.worstAvgPerHour.toFixed(2)}/h)</Text>
+              </View>
+            ) : (
+              <Text style={styles.emptyText}>Ainda sem dados suficientes para insight por horario.</Text>
+            )}
+          </View>
+
+          <View style={styles.chartContainer}>
             <Text style={styles.chartTitle}>Evolução do Lucro (por dia)</Text>
             {dadosLinhaLucro.length > 0 ? (
               <ScrollView horizontal showsHorizontalScrollIndicator={false}>
@@ -169,10 +188,6 @@ export default function LucratividadeScreen() {
                   noOfSections={4}
                   maxValue={
                     Math.max(...dadosLinhaLucro.map((d) => d.value), 0) * 1.15 || 100
-                  }
-                  minValue={
-                    Math.min(...dadosLinhaLucro.map((d) => d.value), 0) * 1.15 ||
-                    (dadosLinhaLucro.length ? -50 : 0)
                   }
                 />
               </ScrollView>
@@ -306,5 +321,16 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     paddingVertical: 24,
     fontStyle: 'italic',
+  },
+  heatText: {
+    color: colors.text,
+    fontSize: 14,
+    lineHeight: 20,
+    marginBottom: 8,
+  },
+  heatSub: {
+    color: colors.textSecondary,
+    fontSize: 12,
+    marginBottom: 4,
   },
 });

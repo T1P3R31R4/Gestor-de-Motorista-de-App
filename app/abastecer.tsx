@@ -1,6 +1,7 @@
 import { colors } from '@/constants/AppColors';
 import { useData } from '@/contexts/DataContext';
 import { insertFuelLog } from '@/database/services';
+import { logger } from '@/utils/logger';
 import { parseMoney } from '@/utils/parseMoney';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useState } from 'react';
@@ -38,8 +39,27 @@ export default function AbastecerScreen() {
     try {
       const litrosNum = parseMoney(litros);
       const totalNum = parseMoney(valorTotal);
-      const precoCalculado = totalNum / litrosNum;
+      if (litrosNum <= 0) {
+        Alert.alert('Erro', 'Litros deve ser maior que zero.');
+        return;
+      }
+      if (totalNum <= 0) {
+        Alert.alert('Erro', 'Valor total deve ser maior que zero.');
+        return;
+      }
+
       const kmNum = parseInt(kmAtual, 10);
+      if (!Number.isFinite(kmNum) || kmNum <= 0) {
+        Alert.alert('Erro', 'Quilometragem inválida. Informe um valor numérico maior que zero.');
+        return;
+      }
+
+      if (kmNum < dados.kmAtual) {
+        Alert.alert('Erro', 'A quilometragem não pode ser menor que a última quilometragem registrada.');
+        return;
+      }
+
+      const precoCalculado = totalNum / litrosNum;
 
       await insertFuelLog(
         new Date().toISOString(),
@@ -49,8 +69,7 @@ export default function AbastecerScreen() {
         precoCalculado,
         tanqueCheio
       );
-
-      console.log("⛽ Abastecimento salvo!");
+      logger.info({ context: 'Abastecer.handleSalvar', message: 'Abastecimento salvo com sucesso.' });
 
       await atualizarDados();
 
@@ -59,7 +78,7 @@ export default function AbastecerScreen() {
       ]);
 
     } catch (error) {
-      console.error("Erro ao abastecer:", error);
+      logger.error({ context: 'Abastecer.handleSalvar', message: 'Falha ao salvar abastecimento.', error });
       Alert.alert("Erro", "Falha ao salvar.");
     } finally {
       setSalvando(false);

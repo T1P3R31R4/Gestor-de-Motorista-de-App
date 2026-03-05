@@ -1,12 +1,15 @@
+import BaseModal from '@/components/BaseModal';
 import { colors } from '@/constants/AppColors';
 import { useData } from '@/contexts/DataContext';
 import {
-  getShiftStartKm,
-  insertRide,
-  updateShiftEnd
+    getOpenShiftId,
+    getShiftStartKm,
+    getShiftTimeRange,
+    insertRide,
+    updateShiftEnd
 } from '@/database/services';
+import { logger } from '@/utils/logger';
 import { parseMoney } from '@/utils/parseMoney';
-import BaseModal from '@/components/BaseModal';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useState } from 'react';
@@ -21,6 +24,13 @@ interface Ganho {
 
 const PLATAFORMAS = ['Uber', '99', 'Indriver', 'Particular', 'Outros'];
 
+const formatHoursToHuman = (totalHours: number): string => {
+  if (!Number.isFinite(totalHours) || totalHours <= 0) return '0h 00m';
+  const h = Math.floor(totalHours);
+  const m = Math.round((totalHours - h) * 60);
+  return `${h}h ${m.toString().padStart(2, '0')}m`;
+};
+
 export default function FecharDiaScreen() {
   const router = useRouter();
   const { turnoAbertoId, atualizarDados } = useData();
@@ -30,23 +40,32 @@ export default function FecharDiaScreen() {
   const [ganhos, setGanhos] = useState<Ganho[]>([]);
   const [salvando, setSalvando] = useState(false);
   const [modalVisible, setModalVisible] = useState(false);
+  const [activeShiftId, setActiveShiftId] = useState<number | null>(null);
 
   useEffect(() => {
-    if (turnoAbertoId === null) {
-      Alert.alert(
-        "Sem turno aberto",
-        "Não há turno em andamento. Inicie um turno antes de fechar o dia.",
-        [{ text: "OK", onPress: () => router.replace("/") }]
-      );
-      return;
-    }
+    setActiveShiftId(turnoAbertoId);
+  }, [turnoAbertoId]);
+
+  useEffect(() => {
     async function carregarDadosTurno() {
-      if (!turnoAbertoId) return;
-      const startKm = await getShiftStartKm(turnoAbertoId);
+      if (activeShiftId === null) return;
+      const startKm = await getShiftStartKm(activeShiftId);
       if (startKm !== null) setKmInicial(startKm);
     }
     carregarDadosTurno();
-  }, [turnoAbertoId, router]);
+  }, [activeShiftId]);
+
+  const resolveShiftId = async (): Promise<number | null> => {
+    if (activeShiftId !== null) {
+      return activeShiftId;
+    }
+
+    const dbShiftId = await getOpenShiftId();
+    if (dbShiftId !== null) {
+      setActiveShiftId(dbShiftId);
+    }
+    return dbShiftId;
+  };
 
   const adicionarGanho = (plataforma: string) => {
     setGanhos([...ganhos, { id: Date.now().toString(), plataforma, valor: '', quantidade: '' }]);
@@ -78,36 +97,51 @@ export default function FecharDiaScreen() {
     const temErro = ganhos.some(g => (g.valor && !g.quantidade) || (!g.valor && g.quantidade));
     if (temErro) return Alert.alert("Atenção", "Preencha o valor E a quantidade de viagens para cada app.");
 
+    const quantidadeInvalida = ganhos.some((g) => {
+      const valor = parseMoney(g.valor);
+      if (valor <= 0) return false;
+      const qtd = parseInt(g.quantidade, 10);
+      return !Number.isFinite(qtd) || qtd <= 0;
+    });
+    if (quantidadeInvalida) {
+      return Alert.alert("Atenção", "A quantidade de viagens deve ser um número inteiro maior que zero.");
+    }
+
+    const shiftId = await resolveShiftId();
+    if (shiftId === null) {
+      Alert.alert(
+        "Sem turno aberto",
+        "Não há turno em andamento. Inicie um turno antes de fechar o dia.",
+        [{ text: "OK", onPress: () => router.replace("/") }]
+      );
+      return;
+    }
+
     if (ganhos.length === 0) {
       Alert.alert("Confirmação", "Nenhum ganho lançado. Dia zerado?", [
         { text: "Cancelar", style: "cancel" },
-        { text: "Confirmar", onPress: salvarNoBanco }
+        { text: "Confirmar", onPress: () => { void salvarNoBanco(shiftId); } }
       ]);
       return;
     }
-    salvarNoBanco();
+    await salvarNoBanco(shiftId);
   };
 
-  const salvarNoBanco = async () => {
-    if (turnoAbertoId === null) {
-      Alert.alert("Erro", "Turno não encontrado. Retornando ao início.", [
-        { text: "OK", onPress: () => router.replace("/") }
-      ]);
-      return;
-    }
+  const salvarNoBanco = async (shiftId: number) => {
     setSalvando(true);
     try {
       const dataHoraFim = new Date().toISOString();
+      const timeRange = await getShiftTimeRange(shiftId);
 
-      await updateShiftEnd(turnoAbertoId, dataHoraFim, parseInt(kmFinal, 10));
+      await updateShiftEnd(shiftId, dataHoraFim, parseInt(kmFinal, 10));
 
       for (const ganho of ganhos) {
         const valorFormatado = parseMoney(ganho.valor);
-        const qtdFormatada = parseInt(ganho.quantidade, 10) || 1;
+        const qtdFormatada = parseInt(ganho.quantidade, 10);
 
         if (valorFormatado > 0) {
           await insertRide(
-            turnoAbertoId,
+            shiftId,
             ganho.plataforma,
             valorFormatado,
             qtdFormatada,
@@ -117,13 +151,18 @@ export default function FecharDiaScreen() {
       }
 
       await atualizarDados();
+      const horasTrabalhadas = timeRange?.start_time
+        ? Math.max((new Date(dataHoraFim).getTime() - new Date(timeRange.start_time).getTime()) / 36e5, 0)
+        : 0;
+      const faturamentoHora = horasTrabalhadas > 0 ? totalFaturado / horasTrabalhadas : totalFaturado;
+
       Alert.alert("Sucesso! 🏆",
-        `Faturamento: R$ ${totalFaturado.toFixed(2)}\nViagens: ${totalViagens}\nRodagem: ${getRodagem()} Km`,
+        `Faturamento: R$ ${totalFaturado.toFixed(2)}\nViagens: ${totalViagens}\nRodagem: ${getRodagem()} Km\nHoras trabalhadas: ${formatHoursToHuman(horasTrabalhadas)}\nReceita/hora: R$ ${faturamentoHora.toFixed(2)}`,
         [{ text: "OK", onPress: () => router.back() }]
       );
 
     } catch (error) {
-      console.error("Erro ao fechar:", error);
+      logger.error({ context: 'FecharDia.salvarNoBanco', message: 'Falha ao fechar turno.', error });
       Alert.alert("Erro", "Falha ao salvar dados.");
     } finally {
       setSalvando(false);

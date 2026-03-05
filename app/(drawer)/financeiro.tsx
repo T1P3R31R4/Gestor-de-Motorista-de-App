@@ -1,26 +1,27 @@
+import MonthSelector from '@/components/MonthSelector';
+import TransactionCard from '@/components/TransactionCard';
 import { colors } from '@/constants/AppColors';
 import {
-  getFinancialDataByMonth,
-  getMesSQL
+    getFinancialDataByMonth,
+    getMesSQL
 } from '@/database/services';
-import TransactionCard from '@/components/TransactionCard';
-import MonthSelector from '@/components/MonthSelector';
+import { logger } from '@/utils/logger';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from 'expo-router';
 import React, { useCallback, useState } from 'react';
 import {
-  ActivityIndicator,
-  FlatList,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TouchableOpacity,
-  View,
+    ActivityIndicator,
+    FlatList,
+    ScrollView,
+    StyleSheet,
+    Text,
+    TouchableOpacity,
+    View,
 } from 'react-native';
 import { BarChart, LineChart, PieChart } from "react-native-gifted-charts";
 
 interface Turno { type: 'RECEITA'; id: number; date: string; amount: number; description: string; details: string; }
-interface Despesa { type: 'DESPESA'; id: number; date: string; amount: number; description: string; details: string; is_personal: boolean; }
+interface Despesa { type: 'DESPESA'; id: number; date: string; amount: number; description: string; details: string | null; is_personal: boolean; }
 interface Abastecimento { type: 'COMBUSTIVEL'; id: number; date: string; amount: number; description: string; details: string; }
 
 type Transacao = Turno | Despesa | Abastecimento;
@@ -46,7 +47,7 @@ export default function FinanceiroScreen() {
     setDataFiltro(novaData);
   };
 
-  const carregarDados = async () => {
+  const carregarDados = useCallback(async () => {
     try {
       setLoading(true);
       const mesAlvo = getMesSQL(dataFiltro);
@@ -107,13 +108,13 @@ export default function FinanceiroScreen() {
 
       setDadosLinha(dadosLinhaFormatados);
     } catch (error) {
-      console.error(error);
+      logger.error({ context: 'Financeiro.carregarDados', message: 'Falha ao carregar dados financeiros.', error });
     } finally {
       setLoading(false);
     }
-  };
+  }, [dataFiltro]);
 
-  useFocusEffect(useCallback(() => { carregarDados(); }, [dataFiltro]));
+  useFocusEffect(useCallback(() => { carregarDados(); }, [carregarDados]));
 
   const formatarData = (iso: string) => {
     const data = new Date(iso);
@@ -148,7 +149,7 @@ export default function FinanceiroScreen() {
         iconName={iconName}
         iconColor={iconColor}
         description={item.description}
-        details={item.details}
+        details={item.details ?? 'Sem detalhes'}
         date={formatarData(item.date)}
         amount={item.amount}
         amountColor={amountColor}

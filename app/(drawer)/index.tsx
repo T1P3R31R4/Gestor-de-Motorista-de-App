@@ -31,6 +31,9 @@ export default function HomeScreen() {
   };
 
   const corLucroOp = dados.lucroOperacional >= 0 ? colors.primary : colors.danger;
+  const diasSemBackup = dados.backupLastExportedAt
+    ? Math.floor((Date.now() - new Date(dados.backupLastExportedAt).getTime()) / 86400000)
+    : 999;
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.scrollContent}>
@@ -69,7 +72,7 @@ export default function HomeScreen() {
             alertColor={dados.saldoCaixa >= 0 ? colors.text : colors.danger}
           />
           <DashboardCard
-            title="Cofre (Lucro da Oficina)"
+            title="Cofre (Lucro Operacional)"
             value={dados.lucroOperacional?.toFixed(2)}
             unit="R$"
             alertColor={corLucroOp}
@@ -99,10 +102,49 @@ export default function HomeScreen() {
             value={`${dados.consumoMedio > 0 ? dados.consumoMedio : dados.consumoEstimado} Km/L`}
             unit={dados.consumoMedio > 0 ? "" : "(Est.)"}
           />
+
+          <DashboardCard
+            title="Horas Trabalhadas (Hoje)"
+            value={dados.horasTrabalhadasHoje}
+            unit=""
+          />
+          <DashboardCard
+            title="Media Lucro/Hora (Mes)"
+            value={dados.mediaLucroHoraMes.toFixed(2)}
+            unit="R$"
+            alertColor={dados.mediaLucroHoraMes >= 0 ? colors.primary : colors.danger}
+          />
         </View>
       ) : (
         <Text style={styles.loadingText}>Carregando dados...</Text>
       )}
+
+      <View style={styles.insightsBox}>
+        <Text style={styles.insightsTitle}>Reservas Inteligentes</Text>
+        <Text style={styles.insightText}>Custos fixos: guarde R$ {dados.reservaCustosFixosDia.toFixed(2)} por dia.</Text>
+        <Text style={styles.insightText}>MEI (DAS): separar R$ {dados.meiDasEstimadoMes.toFixed(2)} neste mes.</Text>
+        {diasSemBackup >= 15 && (
+          <Text style={[styles.insightText, { color: colors.warning }]}>Voce nao faz backup ha {diasSemBackup} dias. Exporte em Configuracoes.</Text>
+        )}
+      </View>
+
+      <View style={styles.insightsBox}>
+        <Text style={styles.insightsTitle}>Turno Dia x Noite</Text>
+        <Text style={styles.insightText}>Melhor em receita/h: {dados.comparativoTurnos.melhorTurnoReceitaHora}</Text>
+        <Text style={styles.insightText}>Melhor em lucro/h: {dados.comparativoTurnos.melhorTurnoLucroHora}</Text>
+        <Text style={styles.insightText}>Dia: R$ {dados.comparativoTurnos.dia.receitaHora.toFixed(2)}/h receita | R$ {dados.comparativoTurnos.dia.custoHora.toFixed(2)}/h custo | R$ {dados.comparativoTurnos.dia.lucroHora.toFixed(2)}/h lucro</Text>
+        <Text style={styles.insightText}>Noite: R$ {dados.comparativoTurnos.noite.receitaHora.toFixed(2)}/h receita | R$ {dados.comparativoTurnos.noite.custoHora.toFixed(2)}/h custo | R$ {dados.comparativoTurnos.noite.lucroHora.toFixed(2)}/h lucro</Text>
+        <Text style={styles.insightText}>{dados.comparativoTurnos.insight}</Text>
+      </View>
+
+      <View style={styles.insightsBox}>
+        <Text style={styles.insightsTitle}>Janela Recomendada (30 dias)</Text>
+        <Text style={styles.insightText}>Melhor horario: {dados.recomendacaoHorario30Dias.janela}</Text>
+        <Text style={styles.insightText}>Amostra: {dados.recomendacaoHorario30Dias.turnos} turnos | {dados.recomendacaoHorario30Dias.horas.toFixed(1)}h</Text>
+        <Text style={styles.insightText}>Receita/h: R$ {dados.recomendacaoHorario30Dias.receitaHora.toFixed(2)} | Custo/h: R$ {dados.recomendacaoHorario30Dias.custoHora.toFixed(2)} | Lucro/h: R$ {dados.recomendacaoHorario30Dias.lucroHora.toFixed(2)}</Text>
+        <Text style={styles.insightText}>Ganho vs media: {dados.recomendacaoHorario30Dias.ganhoVsMedia >= 0 ? '+' : ''}R$ {dados.recomendacaoHorario30Dias.ganhoVsMedia.toFixed(2)}/h</Text>
+        <Text style={styles.insightText}>{dados.recomendacaoHorario30Dias.insight}</Text>
+      </View>
 
       <View style={styles.actionsContainer}>
         {!turnoAbertoId ? (
@@ -234,5 +276,24 @@ const styles = StyleSheet.create({
   },
   loadingText: {
     color: colors.text,
+  },
+  insightsBox: {
+    marginTop: 6,
+    marginBottom: 6,
+    backgroundColor: colors.surface,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    padding: 14,
+    gap: 6,
+  },
+  insightsTitle: {
+    color: colors.text,
+    fontSize: 14,
+    fontWeight: 'bold',
+  },
+  insightText: {
+    color: colors.textSecondary,
+    fontSize: 12,
   },
 });
