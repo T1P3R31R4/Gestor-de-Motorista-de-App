@@ -1,3 +1,9 @@
+import {
+    BACKUP_VERSION,
+    DatabaseBackup,
+    TABLE_NAMES,
+    validateBackupOrThrow,
+} from '@/utils/backupValidation';
 import * as SQLite from 'expo-sqlite';
 
 const DB_NAME = 'uberlucrativo.db';
@@ -34,7 +40,58 @@ export interface DashboardData {
   gastosPessoais: number;
   saldoCaixa: number;
   horasTrabalhadasMes: string;
+  horasTrabalhadasHoje: string;
+  mediaReceitaHoraMes: number;
+  mediaCustoHoraMes: number;
+  mediaLucroHoraMes: number;
   custoPrevisto: number;
+  reservaCustosFixosDia: number;
+  meiDasEstimadoMes: number;
+  backupLastExportedAt: string;
+  comparativoTurnos: {
+    melhorTurnoReceitaHora: 'Dia' | 'Noite' | 'Empate';
+    melhorTurnoLucroHora: 'Dia' | 'Noite' | 'Empate';
+    dia: {
+      turnos: number;
+      horas: number;
+      receitaHora: number;
+      custoHora: number;
+      lucroHora: number;
+    };
+    noite: {
+      turnos: number;
+      horas: number;
+      receitaHora: number;
+      custoHora: number;
+      lucroHora: number;
+    };
+    insight: string;
+  };
+  recomendacaoHorario30Dias: {
+    janela: string;
+    turnos: number;
+    horas: number;
+    receitaHora: number;
+    custoHora: number;
+    lucroHora: number;
+    ganhoVsMedia: number;
+    insight: string;
+  };
+}
+
+export interface FixedCostRow {
+  id: number;
+  name: string;
+  annual_amount: number;
+  enabled: number;
+}
+
+export interface HeatmapInsight {
+  bestWindow: string;
+  worstWindow: string;
+  bestAvgPerHour: number;
+  worstAvgPerHour: number;
+  insightText: string;
 }
 
 export interface ShiftSummary {
@@ -135,6 +192,13 @@ async function getDb() {
   return SQLite.openDatabaseAsync(DB_NAME);
 }
 
+function formatHoursToHuman(totalHours: number): string {
+  if (!Number.isFinite(totalHours) || totalHours <= 0) return '0h 00m';
+  const h = Math.floor(totalHours);
+  const m = Math.round((totalHours - h) * 60);
+  return `${h}h ${m.toString().padStart(2, '0')}m`;
+}
+
 /** Formato YYYY-MM para filtros por mês */
 export function getMesSQL(date: Date): string {
   return `${date.getFullYear()}-${(date.getMonth() + 1).toString().padStart(2, '0')}`;
@@ -158,7 +222,7 @@ export async function saveSetting(key: string, value: string): Promise<void> {
 export async function saveConfigSettings(
   meta: number,
   consumo: number,
-  opts?: { driverName?: string; custoPrevisto?: number }
+  opts?: { driverName?: string; custoPrevisto?: number; recomendacaoMinTurnosJanela?: number }
 ): Promise<void> {
   const db = await getDb();
   await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['meta_mensal', meta.toString()]);
@@ -169,6 +233,12 @@ export async function saveConfigSettings(
   if (opts?.custoPrevisto !== undefined) {
     await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['custo_previsto', opts.custoPrevisto.toString()]);
   }
+  if (opts?.recomendacaoMinTurnosJanela !== undefined) {
+    await db.runAsync(
+      'INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)',
+      ['recommendation_min_turns_window', opts.recomendacaoMinTurnosJanela.toString()]
+    );
+  }
 }
 
 export async function getOnboardingStatus(): Promise<boolean> {
@@ -178,6 +248,7 @@ export async function getOnboardingStatus(): Promise<boolean> {
 
 export async function saveOnboardingAndStart(data: {
   driverName?: string;
+  metaMensal?: number;
   carModel?: string;
   carPlate?: string;
   carYear?: string;
@@ -187,6 +258,7 @@ export async function saveOnboardingAndStart(data: {
 }): Promise<void> {
   const db = await getDb();
   if (data.driverName !== undefined) await saveSetting('driver_name', data.driverName);
+  if (data.metaMensal !== undefined) await saveSetting('meta_mensal', data.metaMensal.toString());
   if (data.carModel !== undefined) await saveSetting('car_model', data.carModel);
   if (data.carPlate !== undefined) await saveSetting('car_plate', data.carPlate);
   if (data.carYear !== undefined) await saveSetting('car_year', data.carYear);
@@ -244,6 +316,15 @@ export async function getShiftStartKm(shiftId: number): Promise<number | null> {
     [shiftId]
   );
   return rows.length > 0 ? rows[0].start_km : null;
+}
+
+export async function getShiftTimeRange(shiftId: number): Promise<{ start_time: string; end_time: string | null } | null> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<{ start_time: string; end_time: string | null }>(
+    'SELECT start_time, end_time FROM shifts WHERE id = ?',
+    [shiftId]
+  );
+  return row ?? null;
 }
 
 export async function updateShiftEnd(shiftId: number, endTime: string, endKm: number): Promise<void> {
@@ -347,6 +428,25 @@ export async function updateMaintenanceReminder(
 }
 
 // =============================================================================
+// FIXED COSTS
+// =============================================================================
+
+export async function getFixedCosts(): Promise<FixedCostRow[]> {
+  const db = await getDb();
+  return db.getAllAsync<FixedCostRow>('SELECT * FROM fixed_costs ORDER BY id ASC');
+}
+
+export async function upsertFixedCost(name: string, annualAmount: number, enabled = true): Promise<void> {
+  const db = await getDb();
+  await db.runAsync(
+    `INSERT INTO fixed_costs (name, annual_amount, enabled)
+     VALUES (?, ?, ?)
+     ON CONFLICT(name) DO UPDATE SET annual_amount = excluded.annual_amount, enabled = excluded.enabled`,
+    [name, annualAmount, enabled ? 1 : 0]
+  );
+}
+
+// =============================================================================
 // DASHBOARD (DataContext)
 // =============================================================================
 
@@ -421,12 +521,182 @@ export async function getDashboardData(): Promise<DashboardData> {
     WHERE strftime('%Y-%m', start_time) = strftime('%Y-%m', 'now') AND end_time IS NOT NULL
   `);
   const totalH = horasResult[0]?.total ?? 0;
-  const h = Math.floor(totalH);
-  const m = Math.round((totalH - h) * 60);
+
+  const turnosHojeRows = await db.getAllAsync<{ start_time: string; end_time: string | null }>(
+    `SELECT start_time, end_time FROM shifts WHERE date(start_time) = date('now')`
+  );
+  let horasHoje = 0;
+  for (const turno of turnosHojeRows) {
+    const start = new Date(turno.start_time);
+    const end = turno.end_time ? new Date(turno.end_time) : new Date();
+    const horas = Math.max((end.getTime() - start.getTime()) / 36e5, 0);
+    horasHoje += horas;
+  }
 
   const consumoEstimado = parseFloat(settingsMap['consumo_estimado'] ?? '10.0');
-  const metaMensal = parseFloat(settingsMap['meta_mensal'] ?? '3000');
+  const metaMensal = parseFloat(settingsMap['meta_mensal'] ?? '4000');
   const custoPrevisto = parseFloat(settingsMap['custo_previsto'] ?? '0.30');
+  const recomendacaoMinTurnosRaw = parseInt(settingsMap['recommendation_min_turns_window'] ?? '3', 10);
+  const recomendacaoMinTurnos = Number.isFinite(recomendacaoMinTurnosRaw)
+    ? Math.min(20, Math.max(1, recomendacaoMinTurnosRaw))
+    : 3;
+  const meiEnabled = settingsMap['mei_enabled'] !== '0';
+  const meiTaxRate = parseFloat(settingsMap['mei_tax_rate'] ?? '0.06');
+  const backupLastExportedAt = settingsMap['backup_last_exported_at'] ?? '';
+
+  const fixedCostsRes = await db.getAllAsync<{ total: number }>(
+    'SELECT COALESCE(SUM(annual_amount), 0) as total FROM fixed_costs WHERE enabled = 1'
+  );
+  const totalCustosFixosAno = fixedCostsRes[0]?.total ?? 0;
+  const reservaCustosFixosDia = totalCustosFixosAno / 365;
+  const meiDasEstimadoMes = meiEnabled ? receitaBruta * meiTaxRate : 0;
+
+  const consumoEfetivo = consumoCalculado > 0 ? consumoCalculado : consumoEstimado;
+  const custoCombustivelPorKm = consumoEfetivo > 0 && precoGasolinaMedio > 0
+    ? precoGasolinaMedio / consumoEfetivo
+    : 0;
+  const custoTotalPorKmEstimado = custoCombustivelPorKm + custoPrevisto;
+
+  const turnosMesRows = await db.getAllAsync<{
+    start_time: string;
+    end_time: string;
+    start_km: number;
+    end_km: number;
+    receita: number;
+  }>(
+    `SELECT s.start_time, s.end_time, s.start_km, s.end_km, COALESCE(SUM(r.amount), 0) as receita
+     FROM shifts s
+     LEFT JOIN rides r ON r.shift_id = s.id
+     WHERE s.end_time IS NOT NULL AND strftime('%Y-%m', s.start_time) = strftime('%Y-%m', 'now')
+     GROUP BY s.id`
+  );
+
+  const periodAgg = {
+    dia: { turnos: 0, horas: 0, receita: 0, custo: 0 },
+    noite: { turnos: 0, horas: 0, receita: 0, custo: 0 },
+  };
+
+  for (const turno of turnosMesRows) {
+    const start = new Date(turno.start_time);
+    const end = new Date(turno.end_time);
+    const horas = Math.max((end.getTime() - start.getTime()) / 36e5, 0.25);
+    const km = Math.max((turno.end_km ?? 0) - (turno.start_km ?? 0), 0);
+    const custoEstimado = km * custoTotalPorKmEstimado;
+
+    const hour = start.getHours();
+    const periodo: 'dia' | 'noite' = hour >= 6 && hour < 18 ? 'dia' : 'noite';
+    periodAgg[periodo].turnos += 1;
+    periodAgg[periodo].horas += horas;
+    periodAgg[periodo].receita += turno.receita ?? 0;
+    periodAgg[periodo].custo += custoEstimado;
+  }
+
+  const diaReceitaHora = periodAgg.dia.horas > 0 ? periodAgg.dia.receita / periodAgg.dia.horas : 0;
+  const noiteReceitaHora = periodAgg.noite.horas > 0 ? periodAgg.noite.receita / periodAgg.noite.horas : 0;
+  const diaCustoHora = periodAgg.dia.horas > 0 ? periodAgg.dia.custo / periodAgg.dia.horas : 0;
+  const noiteCustoHora = periodAgg.noite.horas > 0 ? periodAgg.noite.custo / periodAgg.noite.horas : 0;
+  const diaLucroHora = diaReceitaHora - diaCustoHora;
+  const noiteLucroHora = noiteReceitaHora - noiteCustoHora;
+
+  const melhorTurnoReceitaHora: 'Dia' | 'Noite' | 'Empate' =
+    diaReceitaHora === noiteReceitaHora ? 'Empate' : diaReceitaHora > noiteReceitaHora ? 'Dia' : 'Noite';
+  const melhorTurnoLucroHora: 'Dia' | 'Noite' | 'Empate' =
+    diaLucroHora === noiteLucroHora ? 'Empate' : diaLucroHora > noiteLucroHora ? 'Dia' : 'Noite';
+
+  const mediaReceitaHoraMes = totalH > 0 ? receitaBruta / totalH : 0;
+  const mediaCustoHoraMes = totalH > 0 ? gastosCarroTotal / totalH : 0;
+  const mediaLucroHoraMes = mediaReceitaHoraMes - mediaCustoHoraMes;
+
+  const insight =
+    melhorTurnoLucroHora === 'Empate'
+      ? 'Dia e noite estao com desempenho parecido em lucro por hora neste mes.'
+      : melhorTurnoLucroHora === 'Dia'
+        ? `Turno do dia rende melhor: +R$ ${(diaLucroHora - noiteLucroHora).toFixed(2)}/h vs noite.`
+        : `Turno da noite rende melhor: +R$ ${(noiteLucroHora - diaLucroHora).toFixed(2)}/h vs dia.`;
+
+  const shifts30d = await db.getAllAsync<{
+    id: number;
+    start_time: string;
+    end_time: string;
+    start_km: number;
+    end_km: number;
+    receita: number;
+  }>(
+    `SELECT s.id, s.start_time, s.end_time, s.start_km, s.end_km, COALESCE(SUM(r.amount), 0) as receita
+     FROM shifts s
+     LEFT JOIN rides r ON r.shift_id = s.id
+     WHERE s.end_time IS NOT NULL
+       AND datetime(s.start_time) >= datetime('now', '-30 day')
+     GROUP BY s.id`
+  );
+
+  const janelaAgg = new Map<string, {
+    turnos: number;
+    horas: number;
+    receita: number;
+    custo: number;
+    lucro: number;
+  }>();
+  const RECOMENDACAO_JANELA_HORAS = 2;
+
+  let totalHoras30d = 0;
+  let totalLucro30d = 0;
+
+  for (const shift of shifts30d) {
+    const start = new Date(shift.start_time);
+    const end = new Date(shift.end_time);
+    const horas = Math.max((end.getTime() - start.getTime()) / 36e5, 0.25);
+    const km = Math.max((shift.end_km ?? 0) - (shift.start_km ?? 0), 0);
+    const custo = km * custoTotalPorKmEstimado;
+    const lucro = (shift.receita ?? 0) - custo;
+
+    totalHoras30d += horas;
+    totalLucro30d += lucro;
+
+    const bucketStart = Math.floor(start.getHours() / RECOMENDACAO_JANELA_HORAS) * RECOMENDACAO_JANELA_HORAS;
+    const bucketEnd = (bucketStart + RECOMENDACAO_JANELA_HORAS) % 24;
+    const label = `${bucketStart.toString().padStart(2, '0')}h-${bucketEnd.toString().padStart(2, '0')}h`;
+
+    const atual = janelaAgg.get(label) ?? { turnos: 0, horas: 0, receita: 0, custo: 0, lucro: 0 };
+    atual.turnos += 1;
+    atual.horas += horas;
+    atual.receita += shift.receita ?? 0;
+    atual.custo += custo;
+    atual.lucro += lucro;
+    janelaAgg.set(label, atual);
+  }
+
+  let melhorJanela = 'Sem dados';
+  let melhorMetricas = { turnos: 0, horas: 0, receitaHora: 0, custoHora: 0, lucroHora: 0 };
+
+  for (const [label, agg] of janelaAgg.entries()) {
+    if (agg.turnos < recomendacaoMinTurnos) {
+      continue;
+    }
+
+    const receitaHora = agg.horas > 0 ? agg.receita / agg.horas : 0;
+    const custoHora = agg.horas > 0 ? agg.custo / agg.horas : 0;
+    const lucroHora = agg.horas > 0 ? agg.lucro / agg.horas : 0;
+
+    if (lucroHora > melhorMetricas.lucroHora) {
+      melhorJanela = label;
+      melhorMetricas = {
+        turnos: agg.turnos,
+        horas: agg.horas,
+        receitaHora,
+        custoHora,
+        lucroHora,
+      };
+    }
+  }
+
+  const mediaLucroHora30d = totalHoras30d > 0 ? totalLucro30d / totalHoras30d : 0;
+  const ganhoVsMedia = melhorMetricas.lucroHora - mediaLucroHora30d;
+
+  const insightHorario =
+    melhorJanela === 'Sem dados'
+      ? `Ainda sem historico suficiente nos ultimos 30 dias para recomendar horario com confianca (minimo de ${recomendacaoMinTurnos} turnos por janela).`
+      : `Priorize ${melhorJanela}: lucro medio de R$ ${melhorMetricas.lucroHora.toFixed(2)}/h (${ganhoVsMedia >= 0 ? '+' : ''}R$ ${ganhoVsMedia.toFixed(2)}/h vs media 30d).`;
 
   return {
     turnoAbertoId,
@@ -440,8 +710,44 @@ export async function getDashboardData(): Promise<DashboardData> {
     gastosCarro: gastosCarroTotal,
     gastosPessoais: despesasPessoais,
     saldoCaixa,
-    horasTrabalhadasMes: `${h}h ${m.toString().padStart(2, '0')}m`,
-    custoPrevisto
+    horasTrabalhadasMes: formatHoursToHuman(totalH),
+    horasTrabalhadasHoje: formatHoursToHuman(horasHoje),
+    mediaReceitaHoraMes,
+    mediaCustoHoraMes,
+    mediaLucroHoraMes,
+    custoPrevisto,
+    reservaCustosFixosDia,
+    meiDasEstimadoMes,
+    backupLastExportedAt,
+    comparativoTurnos: {
+      melhorTurnoReceitaHora,
+      melhorTurnoLucroHora,
+      dia: {
+        turnos: periodAgg.dia.turnos,
+        horas: periodAgg.dia.horas,
+        receitaHora: diaReceitaHora,
+        custoHora: diaCustoHora,
+        lucroHora: diaLucroHora,
+      },
+      noite: {
+        turnos: periodAgg.noite.turnos,
+        horas: periodAgg.noite.horas,
+        receitaHora: noiteReceitaHora,
+        custoHora: noiteCustoHora,
+        lucroHora: noiteLucroHora,
+      },
+      insight,
+    },
+    recomendacaoHorario30Dias: {
+      janela: melhorJanela,
+      turnos: melhorMetricas.turnos,
+      horas: melhorMetricas.horas,
+      receitaHora: melhorMetricas.receitaHora,
+      custoHora: melhorMetricas.custoHora,
+      lucroHora: melhorMetricas.lucroHora,
+      ganhoVsMedia,
+      insight: insightHorario,
+    },
   };
 }
 
@@ -512,18 +818,18 @@ export async function getReceitaPorDia(mesAlvo: string): Promise<{ date: string;
 export async function getGastosCarroPorDia(mesAlvo: string): Promise<{ date: string; total: number }[]> {
   const db = await getDb();
   const fuelRows = await db.getAllAsync<{ date: string; total: number }>(
-    `SELECT date, SUM(total_paid) as total
+    `SELECT date(date) as date, SUM(total_paid) as total
      FROM fuel_logs
      WHERE strftime('%Y-%m', date) = ?
-     GROUP BY date
+     GROUP BY date(date)
      ORDER BY date`,
     [mesAlvo]
   );
   const expRows = await db.getAllAsync<{ date: string; total: number }>(
-    `SELECT date, SUM(amount) as total
+    `SELECT date(date) as date, SUM(amount) as total
      FROM expenses
      WHERE strftime('%Y-%m', date) = ? AND (is_personal = 0 OR is_personal IS NULL)
-     GROUP BY date
+     GROUP BY date(date)
      ORDER BY date`,
     [mesAlvo]
   );
@@ -542,10 +848,10 @@ export async function getGastosCarroPorDia(mesAlvo: string): Promise<{ date: str
 export async function getGastosPessoaisPorDia(mesAlvo: string): Promise<{ date: string; total: number }[]> {
   const db = await getDb();
   const rows = await db.getAllAsync<{ date: string; total: number }>(
-    `SELECT date, SUM(amount) as total
+    `SELECT date(date) as date, SUM(amount) as total
      FROM expenses
      WHERE strftime('%Y-%m', date) = ? AND is_personal = 1
-     GROUP BY date
+     GROUP BY date(date)
      ORDER BY date`,
     [mesAlvo]
   );
@@ -684,54 +990,129 @@ export async function getLucratividadeData(
   };
 }
 
+/** Insight de melhor/pior janela (dia+periodo) baseado em R$/hora por turno */
+export async function getHeatmapInsightByMonth(mesAlvo: string): Promise<HeatmapInsight | null> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<{
+    start_time: string;
+    end_time: string;
+    total: number;
+  }>(
+    `SELECT s.start_time, s.end_time, COALESCE(SUM(r.amount), 0) as total
+     FROM shifts s
+     LEFT JOIN rides r ON r.shift_id = s.id
+     WHERE s.end_time IS NOT NULL AND strftime('%Y-%m', s.start_time) = ?
+     GROUP BY s.id
+     HAVING total > 0`,
+    [mesAlvo]
+  );
+
+  if (!rows.length) return null;
+
+  const semana = ['domingo', 'segunda', 'terca', 'quarta', 'quinta', 'sexta', 'sabado'];
+  const agregados = new Map<string, { receita: number; horas: number }>();
+
+  for (const row of rows) {
+    const start = new Date(row.start_time);
+    const end = new Date(row.end_time);
+    const horas = Math.max((end.getTime() - start.getTime()) / 36e5, 0.25);
+    const dia = semana[start.getDay()];
+    const h = start.getHours();
+    const periodo = h < 6 ? 'madrugada' : h < 12 ? 'manha' : h < 18 ? 'tarde' : 'noite';
+    const chave = `${dia}-${periodo}`;
+
+    const atual = agregados.get(chave) ?? { receita: 0, horas: 0 };
+    atual.receita += row.total;
+    atual.horas += horas;
+    agregados.set(chave, atual);
+  }
+
+  let melhor: { key: string; valor: number } | null = null;
+  let pior: { key: string; valor: number } | null = null;
+
+  for (const [key, val] of agregados.entries()) {
+    const media = val.horas > 0 ? val.receita / val.horas : 0;
+    if (!melhor || media > melhor.valor) melhor = { key, valor: media };
+    if (!pior || media < pior.valor) pior = { key, valor: media };
+  }
+
+  if (!melhor || !pior) return null;
+
+  const delta = Math.max(melhor.valor - pior.valor, 0);
+  const insightText = `Historicamente, ${pior.key.replace('-', ' ')} rende R$ ${delta.toFixed(2)}/h a menos que ${melhor.key.replace('-', ' ')}.`;
+
+  return {
+    bestWindow: melhor.key,
+    worstWindow: pior.key,
+    bestAvgPerHour: melhor.valor,
+    worstAvgPerHour: pior.valor,
+    insightText
+  };
+}
+
 // =============================================================================
 // RESET
 // =============================================================================
 
 export async function resetFinancialData(): Promise<void> {
   const db = await getDb();
-  await db.execAsync(`
-    DELETE FROM rides;
-    DELETE FROM shifts;
-    DELETE FROM fuel_logs;
-    DELETE FROM expenses;
-  `);
+  await db.execAsync('BEGIN TRANSACTION;');
+  try {
+    await db.execAsync(`
+      DELETE FROM rides;
+      DELETE FROM shifts;
+      DELETE FROM fuel_logs;
+      DELETE FROM expenses;
+    `);
+    await db.execAsync('COMMIT;');
+  } catch (error) {
+    await db.execAsync('ROLLBACK;');
+    throw error;
+  }
 }
 
 /** Reset completo: apaga todos os dados e reseta o app como se nunca tivesse sido usado */
 export async function resetFullDatabase(): Promise<void> {
   const db = await getDb();
-  await db.execAsync(`
-    DELETE FROM rides;
-    DELETE FROM shifts;
-    DELETE FROM fuel_logs;
-    DELETE FROM expenses;
-    DELETE FROM maintenance_reminders;
-    DELETE FROM settings;
-  `);
-  await db.execAsync(`
-    INSERT OR IGNORE INTO db_version (id, version) VALUES (1, 3);
-    INSERT OR IGNORE INTO settings (key, value) VALUES ('meta_mensal', '3000');
-    INSERT OR IGNORE INTO settings (key, value) VALUES ('consumo_estimado', '10.0');
-    INSERT OR IGNORE INTO settings (key, value) VALUES ('custo_previsto', '0.30');
-    INSERT OR IGNORE INTO maintenance_reminders (id, title, last_km, interval_km, notes) VALUES
-    (1, 'Troca de Óleo e Filtro', 0, 10000, ''),
-    (2, 'Rodízio de Pneus', 0, 10000, ''),
-    (3, 'Correia Dentada', 0, 50000, '');
-  `);
+  await db.execAsync('BEGIN TRANSACTION;');
+  try {
+    await db.execAsync(`
+      DELETE FROM rides;
+      DELETE FROM shifts;
+      DELETE FROM fuel_logs;
+      DELETE FROM expenses;
+      DELETE FROM maintenance_reminders;
+      DELETE FROM settings;
+      DELETE FROM fixed_costs;
+    `);
+    await db.execAsync(`
+      INSERT OR IGNORE INTO db_version (id, version) VALUES (1, ${BACKUP_VERSION});
+      INSERT OR IGNORE INTO settings (key, value) VALUES ('meta_mensal', '4000');
+      INSERT OR IGNORE INTO settings (key, value) VALUES ('consumo_estimado', '10.0');
+      INSERT OR IGNORE INTO settings (key, value) VALUES ('custo_previsto', '0.30');
+      INSERT OR IGNORE INTO settings (key, value) VALUES ('recommendation_min_turns_window', '3');
+      INSERT OR IGNORE INTO settings (key, value) VALUES ('mei_enabled', '1');
+      INSERT OR IGNORE INTO settings (key, value) VALUES ('mei_tax_rate', '0.06');
+      INSERT OR IGNORE INTO settings (key, value) VALUES ('backup_last_exported_at', '');
+      INSERT OR IGNORE INTO maintenance_reminders (id, title, last_km, interval_km, notes) VALUES
+      (1, 'Troca de Óleo e Filtro', 0, 10000, ''),
+      (2, 'Rodízio de Pneus', 0, 10000, ''),
+      (3, 'Correia Dentada', 0, 50000, '');
+
+      INSERT OR IGNORE INTO fixed_costs (name, annual_amount, enabled) VALUES ('IPVA', 0, 1);
+      INSERT OR IGNORE INTO fixed_costs (name, annual_amount, enabled) VALUES ('Seguro', 0, 1);
+      INSERT OR IGNORE INTO fixed_costs (name, annual_amount, enabled) VALUES ('Financiamento', 0, 1);
+    `);
+    await db.execAsync('COMMIT;');
+  } catch (error) {
+    await db.execAsync('ROLLBACK;');
+    throw error;
+  }
 }
 
 // =============================================================================
 // EXPORT BACKUP
 // =============================================================================
-
-const TABLE_NAMES = ['db_version', 'settings', 'shifts', 'rides', 'fuel_logs', 'expenses', 'maintenance_reminders'];
-
-export interface DatabaseBackup {
-  exportedAt: string;
-  version: number;
-  tables: Record<string, unknown[]>;
-}
 
 export async function exportDatabaseBackup(): Promise<string> {
   const db = await getDb();
@@ -748,7 +1129,7 @@ export async function exportDatabaseBackup(): Promise<string> {
 
   const backup: DatabaseBackup = {
     exportedAt: new Date().toISOString(),
-    version: 3,
+    version: BACKUP_VERSION,
     tables
   };
 
@@ -771,5 +1152,61 @@ export async function exportDatabaseBackup(): Promise<string> {
     dialogTitle: 'Exportar backup - Uber Lucrativo'
   });
 
+  await saveSetting('backup_last_exported_at', backup.exportedAt);
+
   return filePath;
+}
+
+export async function importDatabaseBackup(backupJson: string): Promise<void> {
+  let parsed: DatabaseBackup;
+  try {
+    const raw = JSON.parse(backupJson) as unknown;
+    parsed = validateBackupOrThrow(raw);
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      throw new Error('Backup invalido: JSON mal formatado.');
+    }
+    if (error instanceof Error) {
+      throw error;
+    }
+    throw new Error('Backup invalido: arquivo mal formatado ou incompatível com esta versão.');
+  }
+
+  const db = await getDb();
+  await db.execAsync('BEGIN TRANSACTION;');
+
+  try {
+    for (const table of TABLE_NAMES) {
+      await db.execAsync(`DELETE FROM ${table};`);
+    }
+
+    for (const table of TABLE_NAMES) {
+      const rows = (parsed.tables[table] ?? []) as Array<Record<string, unknown>>;
+      for (const row of rows) {
+        const keys = Object.keys(row);
+        if (!keys.length) continue;
+
+        const placeholders = keys.map(() => '?').join(', ');
+        const columns = keys.join(', ');
+        const values = keys.map((k) => row[k] as SQLite.SQLiteBindValue);
+        await db.runAsync(
+          `INSERT INTO ${table} (${columns}) VALUES (${placeholders})`,
+          values
+        );
+      }
+    }
+
+    await db.runAsync(
+      "INSERT OR REPLACE INTO settings (key, value) VALUES ('onboarding_completed', '1')"
+    );
+    await db.runAsync(
+      "INSERT OR REPLACE INTO settings (key, value) VALUES ('backup_last_exported_at', ?)",
+      [parsed.exportedAt ?? new Date().toISOString()]
+    );
+
+    await db.execAsync('COMMIT;');
+  } catch (error) {
+    await db.execAsync('ROLLBACK;');
+    throw error;
+  }
 }

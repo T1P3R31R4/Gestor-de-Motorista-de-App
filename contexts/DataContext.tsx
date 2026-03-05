@@ -1,8 +1,9 @@
 import {
-  getDashboardData,
-  resetFinancialData,
-  saveConfigSettings
+    getDashboardData,
+    resetFinancialData,
+    saveConfigSettings
 } from '@/database/services';
+import { logger } from '@/utils/logger';
 import React, { createContext, ReactNode, useContext, useEffect, useState } from 'react';
 
 interface DadosVeiculo {
@@ -16,8 +17,44 @@ interface DadosVeiculo {
   consumoEstimado: number;
   precoGasolinaMedio: number;
   horasTrabalhadasMes: string;
+  horasTrabalhadasHoje: string;
+  mediaReceitaHoraMes: number;
+  mediaCustoHoraMes: number;
+  mediaLucroHoraMes: number;
   metaMensal: number;
   custoPrevisto: number;
+  reservaCustosFixosDia: number;
+  meiDasEstimadoMes: number;
+  backupLastExportedAt: string;
+  comparativoTurnos: {
+    melhorTurnoReceitaHora: 'Dia' | 'Noite' | 'Empate';
+    melhorTurnoLucroHora: 'Dia' | 'Noite' | 'Empate';
+    dia: {
+      turnos: number;
+      horas: number;
+      receitaHora: number;
+      custoHora: number;
+      lucroHora: number;
+    };
+    noite: {
+      turnos: number;
+      horas: number;
+      receitaHora: number;
+      custoHora: number;
+      lucroHora: number;
+    };
+    insight: string;
+  };
+  recomendacaoHorario30Dias: {
+    janela: string;
+    turnos: number;
+    horas: number;
+    receitaHora: number;
+    custoHora: number;
+    lucroHora: number;
+    ganhoVsMedia: number;
+    insight: string;
+  };
 }
 
 interface DataContextProps {
@@ -27,7 +64,7 @@ interface DataContextProps {
   salvarConfiguracoes: (
     meta: number,
     consumo: number,
-    opts?: { driverName?: string; custoPrevisto?: number }
+    opts?: { driverName?: string; custoPrevisto?: number; recomendacaoMinTurnosJanela?: number }
   ) => Promise<void>;
   getCustoPorKm: () => string;
   resetarBancoDeDados: () => Promise<void>;
@@ -47,8 +84,32 @@ export function DataProvider({ children }: { children: ReactNode }) {
     consumoEstimado: 10.0,
     precoGasolinaMedio: 0,
     horasTrabalhadasMes: "0h 00m",
-    metaMensal: 3000,
+    horasTrabalhadasHoje: '0h 00m',
+    mediaReceitaHoraMes: 0,
+    mediaCustoHoraMes: 0,
+    mediaLucroHoraMes: 0,
+    metaMensal: 4000,
     custoPrevisto: 0.30,
+    reservaCustosFixosDia: 0,
+    meiDasEstimadoMes: 0,
+    backupLastExportedAt: '',
+    comparativoTurnos: {
+      melhorTurnoReceitaHora: 'Empate',
+      melhorTurnoLucroHora: 'Empate',
+      dia: { turnos: 0, horas: 0, receitaHora: 0, custoHora: 0, lucroHora: 0 },
+      noite: { turnos: 0, horas: 0, receitaHora: 0, custoHora: 0, lucroHora: 0 },
+      insight: 'Sem dados suficientes para comparar turnos ainda.',
+    },
+    recomendacaoHorario30Dias: {
+      janela: 'Sem dados',
+      turnos: 0,
+      horas: 0,
+      receitaHora: 0,
+      custoHora: 0,
+      lucroHora: 0,
+      ganhoVsMedia: 0,
+      insight: 'Ainda sem historico suficiente para recomendar horario.',
+    },
   });
 
   const [turnoAbertoId, setTurnoAbertoId] = useState<number | null>(null);
@@ -63,13 +124,13 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const salvarConfiguracoes = async (
     meta: number,
     consumo: number,
-    opts?: { driverName?: string; custoPrevisto?: number }
+    opts?: { driverName?: string; custoPrevisto?: number; recomendacaoMinTurnosJanela?: number }
   ) => {
     try {
       await saveConfigSettings(meta, consumo, opts);
       await atualizarDados();
     } catch (error) {
-      console.error("Erro ao salvar config:", error);
+      logger.error({ context: 'DataContext.salvarConfiguracoes', message: 'Erro ao salvar configurações.', error });
     }
   };
 
@@ -78,7 +139,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       await resetFinancialData();
       await atualizarDados();
     } catch (error) {
-      console.error("Erro ao resetar:", error);
+      logger.error({ context: 'DataContext.resetarBancoDeDados', message: 'Erro ao resetar dados financeiros.', error });
     }
   };
 
@@ -98,11 +159,20 @@ export function DataProvider({ children }: { children: ReactNode }) {
         consumoEstimado: dashboard.consumoEstimado,
         precoGasolinaMedio: dashboard.precoGasolinaMedio,
         horasTrabalhadasMes: dashboard.horasTrabalhadasMes,
+        horasTrabalhadasHoje: dashboard.horasTrabalhadasHoje,
+        mediaReceitaHoraMes: dashboard.mediaReceitaHoraMes,
+        mediaCustoHoraMes: dashboard.mediaCustoHoraMes,
+        mediaLucroHoraMes: dashboard.mediaLucroHoraMes,
         metaMensal: dashboard.metaMensal,
-        custoPrevisto: dashboard.custoPrevisto
+        custoPrevisto: dashboard.custoPrevisto,
+        reservaCustosFixosDia: dashboard.reservaCustosFixosDia,
+        meiDasEstimadoMes: dashboard.meiDasEstimadoMes,
+        backupLastExportedAt: dashboard.backupLastExportedAt,
+        comparativoTurnos: dashboard.comparativoTurnos,
+        recomendacaoHorario30Dias: dashboard.recomendacaoHorario30Dias,
       });
     } catch (error) {
-      console.error("Erro ao atualizar contexto:", error);
+      logger.error({ context: 'DataContext.atualizarDados', message: 'Erro ao atualizar contexto principal.', error });
     }
   };
 

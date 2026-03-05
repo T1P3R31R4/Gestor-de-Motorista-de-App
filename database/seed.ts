@@ -1,3 +1,4 @@
+import { logger } from '@/utils/logger';
 import * as SQLite from 'expo-sqlite';
 
 export async function seedDatabase() {
@@ -6,11 +7,11 @@ export async function seedDatabase() {
   // Verifica se já tem dados para não duplicar (Se tiver rides, aborta)
   const check = await db.getFirstAsync<{ count: number }>('SELECT count(*) as count FROM shifts');
   if (check && check.count > 0) {
-    console.log("⚠️ O banco já tem dados. Seed cancelado para evitar duplicação.");
+    logger.info({ context: 'Database.seed', message: 'Seed cancelado: banco já possui dados.' });
     return;
   }
 
-  console.log("🌱 Iniciando o plantio de dados (Seed)... Isso pode levar alguns segundos.");
+  logger.info({ context: 'Database.seed', message: 'Iniciando seed de dados.' });
 
   const START_KM = 96345;
   const MONTHS_TO_SIMULATE = 6;
@@ -148,10 +149,10 @@ export async function seedDatabase() {
     }
 
     await db.execAsync('COMMIT;');
-    console.log(`✅ Seed Finalizado! KM Final: ${currentKm}. Dados inseridos com sucesso.`);
+    logger.info({ context: 'Database.seed', message: `Seed finalizado com sucesso. KM final: ${currentKm}.` });
 
   } catch (error) {
     await db.execAsync('ROLLBACK;');
-    console.error("❌ Erro ao rodar Seed:", error);
+    logger.error({ context: 'Database.seed', message: 'Erro ao executar seed.', error });
   }
 }

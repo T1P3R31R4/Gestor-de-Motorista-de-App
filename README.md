@@ -38,6 +38,23 @@ O projeto foi construído utilizando as tecnologias mais modernas e performátic
 * **Visualização de Dados:** React Native Gifted Charts
 * **Gerenciamento de Estado:** React Context API
 
+## 🔎 Telemetria de Erros (Sentry)
+
+O app já possui integração de telemetria pronta via `utils/telemetry.ts`.
+
+Para habilitar o envio de eventos:
+
+1. Copie `.env.example` para `.env`.
+2. Preencha `EXPO_PUBLIC_SENTRY_DSN` com o DSN do seu projeto Sentry.
+
+Sem DSN, a telemetria permanece desativada automaticamente.
+
+## 🚀 Release e Rollout
+
+Processo de release com EAS e GitHub Actions:
+
+- Guia completo: `docs/RELEASE.md`
+
 ## 🔜 Roadmap (Próximos Passos)
 
 Estamos constantemente evoluindo. As próximas atualizações incluirão:

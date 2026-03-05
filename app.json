@@ -32,6 +32,7 @@
     "plugins": [
       "expo-router",
       "expo-sqlite",
+      "expo-notifications",
       [
         "expo-splash-screen",
         {
@@ -46,6 +47,7 @@
     },
     "extra": {
       "router": {},
+      "sentryDsn": "",
       "eas": {
         "projectId": "e80fc214-6e6f-4413-b847-33d83619dbf4"
       }

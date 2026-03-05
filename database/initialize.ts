@@ -1,3 +1,4 @@
+import { logger } from '@/utils/logger';
 import * as SQLite from 'expo-sqlite';
 
 export async function initializeDatabase() {
@@ -15,7 +16,7 @@ export async function initializeDatabase() {
   } catch (e) {
     // Se deu erro, significa que estamos com a versão "bugada" antiga.
     // Vamos matar a tabela antiga para criar a nova correta.
-    console.log("⚠️ Tabela db_version antiga detectada. Recriando...");
+    logger.warn({ context: 'Database.initialize', message: 'Tabela db_version antiga detectada. Recriando.' });
     await db.execAsync('DROP TABLE IF EXISTS db_version;');
   }
 
@@ -86,6 +87,13 @@ export async function initializeDatabase() {
       interval_km INTEGER NOT NULL,
       notes TEXT DEFAULT '' 
     );
+
+    CREATE TABLE IF NOT EXISTS fixed_costs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL UNIQUE,
+      annual_amount REAL NOT NULL DEFAULT 0,
+      enabled INTEGER NOT NULL DEFAULT 1
+    );
   `);
 
   // ============================================================
@@ -98,14 +106,14 @@ export async function initializeDatabase() {
   const result = await db.getFirstAsync<{ version: number }>('SELECT version FROM db_version WHERE id = 1');
   let currentVersion = result?.version ?? 0;
 
-  console.log(`📊 Versão Atual do Banco: ${currentVersion}`);
+  logger.info({ context: 'Database.initialize', message: `Versão atual do banco: ${currentVersion}` });
 
   // --- MIGRAÇÃO PARA V1 (Dados Iniciais) ---
   if (currentVersion < 1) {
-    console.log("🛠️ Aplicando dados iniciais (v1)...");
+    logger.info({ context: 'Database.initialize', message: 'Aplicando dados iniciais (v1).' });
 
     await db.execAsync(`
-      INSERT OR IGNORE INTO settings (key, value) VALUES ('meta_mensal', '3000');
+      INSERT OR IGNORE INTO settings (key, value) VALUES ('meta_mensal', '4000');
       INSERT OR IGNORE INTO settings (key, value) VALUES ('consumo_estimado', '10.0');
     `);
 
@@ -116,7 +124,7 @@ export async function initializeDatabase() {
 
   // --- MIGRAÇÃO PARA V2 (Novas Funcionalidades) ---
   if (currentVersion < 2) {
-    console.log("🛠️ Aplicando melhorias de Manutenção (v2)...");
+    logger.info({ context: 'Database.initialize', message: 'Aplicando melhorias de manutenção (v2).' });
 
     // Insere os lembretes padrão (se não existirem)
     await db.execAsync(`
@@ -148,7 +156,7 @@ export async function initializeDatabase() {
 
   // --- MIGRAÇÃO PARA V3 (Onboarding, Nome, Custo Previsto) ---
   if (currentVersion < 3) {
-    console.log("🛠️ Aplicando migração V3 (onboarding, custo previsto)...");
+    logger.info({ context: 'Database.initialize', message: 'Aplicando migração v3 (onboarding, custo previsto).' });
 
     await db.execAsync(`
       INSERT OR IGNORE INTO settings (key, value) VALUES ('custo_previsto', '0.30');
@@ -165,5 +173,35 @@ export async function initializeDatabase() {
     currentVersion = 3;
   }
 
-  console.log("✅ Banco de Dados Pronto e Verificado!");
+  // --- MIGRACAO PARA V4 (custos fixos, MEI e backup) ---
+  if (currentVersion < 4) {
+    logger.info({ context: 'Database.initialize', message: 'Aplicando migração v4 (custos fixos, MEI e backup).' });
+
+    await db.execAsync(`
+      INSERT OR IGNORE INTO settings (key, value) VALUES ('mei_enabled', '1');
+      INSERT OR IGNORE INTO settings (key, value) VALUES ('mei_tax_rate', '0.06');
+      INSERT OR IGNORE INTO settings (key, value) VALUES ('backup_last_exported_at', '');
+
+      INSERT OR IGNORE INTO fixed_costs (name, annual_amount, enabled) VALUES ('IPVA', 0, 1);
+      INSERT OR IGNORE INTO fixed_costs (name, annual_amount, enabled) VALUES ('Seguro', 0, 1);
+      INSERT OR IGNORE INTO fixed_costs (name, annual_amount, enabled) VALUES ('Financiamento', 0, 1);
+    `);
+
+    await db.runAsync('UPDATE db_version SET version = 4 WHERE id = 1');
+    currentVersion = 4;
+  }
+
+  // --- MIGRACAO PARA V5 (confianca da recomendacao de horario) ---
+  if (currentVersion < 5) {
+    logger.info({ context: 'Database.initialize', message: 'Aplicando migração v5 (recommendation_min_turns_window).' });
+
+    await db.execAsync(`
+      INSERT OR IGNORE INTO settings (key, value) VALUES ('recommendation_min_turns_window', '3');
+    `);
+
+    await db.runAsync('UPDATE db_version SET version = 5 WHERE id = 1');
+    currentVersion = 5;
+  }
+
+  logger.info({ context: 'Database.initialize', message: 'Banco de dados pronto e verificado.' });
 }

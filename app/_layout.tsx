@@ -1,15 +1,18 @@
 import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native';
+import * as Notifications from 'expo-notifications';
 import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { Image, StyleSheet, View } from 'react-native';
+import { Image, Platform, StyleSheet, View } from 'react-native';
 import 'react-native-reanimated';
 
 import { colors } from '@/constants/AppColors';
 import { DataProvider } from '@/contexts/DataContext';
-import { getOnboardingStatus } from '@/database/services';
 import { initializeDatabase } from '@/database/initialize';
+import { getOnboardingStatus } from '@/database/services';
 import { useColorScheme } from '@/hooks/use-color-scheme';
+import { logger } from '@/utils/logger';
+import { configureTelemetry } from '@/utils/telemetry';
 import OnboardingScreen from './onboarding';
 
 export const ResetToOnboardingContext = createContext<{ resetToOnboarding: () => void } | null>(null);
@@ -20,6 +23,16 @@ export function useResetToOnboarding() {
 }
 
 SplashScreen.preventAutoHideAsync();
+configureTelemetry();
+
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowBanner: true,
+    shouldShowList: true,
+    shouldPlaySound: false,
+    shouldSetBadge: false,
+  }),
+});
 
 export default function RootLayout() {
   const colorScheme = useColorScheme();
@@ -32,10 +45,10 @@ export default function RootLayout() {
     async function prepare() {
       try {
         await initializeDatabase();
-        console.log('✅ Banco inicializado no Layout!');
+        logger.info({ context: 'RootLayout.prepare', message: 'Banco inicializado no layout.' });
         setDbReady(true);
       } catch (e) {
-        console.warn(e);
+        logger.warn({ context: 'RootLayout.prepare', message: 'Falha ao inicializar banco no layout.', error: e });
       }
     }
 
@@ -49,7 +62,7 @@ export default function RootLayout() {
       try {
         const done = await getOnboardingStatus();
         setOnboardingComplete(done);
-      } catch (e) {
+      } catch {
         setOnboardingComplete(true);
       }
     }
@@ -62,6 +75,50 @@ export default function RootLayout() {
       SplashScreen.hideAsync();
     }
   }, [loaded, dbReady, onboardingComplete]);
+
+  useEffect(() => {
+    if (onboardingComplete !== true) return;
+
+    async function ensureBackupReminder() {
+      const { status } = await Notifications.getPermissionsAsync();
+      let finalStatus = status;
+
+      if (finalStatus !== 'granted') {
+        const req = await Notifications.requestPermissionsAsync();
+        finalStatus = req.status;
+      }
+
+      if (finalStatus !== 'granted') {
+        return;
+      }
+
+      if (Platform.OS === 'android') {
+        await Notifications.setNotificationChannelAsync('backup-reminder', {
+          name: 'Backup Reminder',
+          importance: Notifications.AndroidImportance.DEFAULT,
+        });
+      }
+
+      const scheduled = await Notifications.getAllScheduledNotificationsAsync();
+      const alreadyScheduled = scheduled.some((item) => item.content.data?.type === 'backup-reminder');
+      if (alreadyScheduled) return;
+
+      await Notifications.scheduleNotificationAsync({
+        content: {
+          title: 'Proteja seus dados',
+          body: 'Voce nao faz backup ha 2 semanas. Exporte um backup agora.',
+          data: { type: 'backup-reminder' },
+        },
+        trigger: {
+          type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
+          seconds: 15 * 24 * 60 * 60,
+          repeats: true,
+        },
+      });
+    }
+
+    ensureBackupReminder();
+  }, [onboardingComplete]);
 
   const handleOnboardingComplete = useCallback(() => {
     setOnboardingComplete(true);

@@ -1,0 +1,90 @@
+export const BACKUP_VERSION = 4;
+
+export const TABLE_NAMES = [
+  'db_version',
+  'settings',
+  'shifts',
+  'rides',
+  'fuel_logs',
+  'expenses',
+  'maintenance_reminders',
+  'fixed_costs',
+] as const;
+
+const REQUIRED_COLUMNS: Record<string, string[]> = {
+  db_version: ['id', 'version'],
+  settings: ['key', 'value'],
+  shifts: ['id', 'start_time', 'start_km'],
+  rides: ['id', 'shift_id', 'platform', 'amount', 'timestamp'],
+  fuel_logs: ['id', 'date', 'current_km', 'liters', 'total_paid', 'price_per_liter'],
+  expenses: ['id', 'category', 'amount', 'date'],
+  maintenance_reminders: ['id', 'title', 'last_km', 'interval_km'],
+  fixed_costs: ['id', 'name', 'annual_amount', 'enabled'],
+};
+
+export interface DatabaseBackup {
+  exportedAt: string;
+  version: number;
+  tables: Record<string, unknown[]>;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function validateBackupOrThrow(parsed: unknown): DatabaseBackup {
+  if (!isRecord(parsed)) {
+    throw new Error('Backup invalido: formato de objeto esperado.');
+  }
+
+  const exportedAt = parsed.exportedAt;
+  if (typeof exportedAt !== 'string' || !exportedAt.trim()) {
+    throw new Error('Backup invalido: campo exportedAt ausente.');
+  }
+
+  const version = parsed.version;
+  if (typeof version !== 'number' || !Number.isInteger(version)) {
+    throw new Error('Backup invalido: campo version ausente ou invalido.');
+  }
+
+  if (version !== BACKUP_VERSION) {
+    throw new Error(
+      `Backup incompatível: versão ${version}. Esta versão do app aceita apenas backups v${BACKUP_VERSION}.`
+    );
+  }
+
+  const tables = parsed.tables;
+  if (!isRecord(tables)) {
+    throw new Error('Backup invalido: estrutura de tabelas ausente.');
+  }
+
+  const normalizedTables: Record<string, unknown[]> = {};
+
+  for (const table of TABLE_NAMES) {
+    const rows = tables[table];
+    if (!Array.isArray(rows)) {
+      throw new Error(`Backup invalido: tabela obrigatória ausente ou inválida (${table}).`);
+    }
+
+    normalizedTables[table] = rows;
+
+    const requiredColumns = REQUIRED_COLUMNS[table] ?? [];
+    for (const row of rows) {
+      if (!isRecord(row)) {
+        throw new Error(`Backup invalido: linha inválida na tabela ${table}.`);
+      }
+
+      for (const column of requiredColumns) {
+        if (!(column in row)) {
+          throw new Error(`Backup invalido: coluna obrigatória '${column}' ausente em ${table}.`);
+        }
+      }
+    }
+  }
+
+  return {
+    exportedAt,
+    version,
+    tables: normalizedTables,
+  };
+}

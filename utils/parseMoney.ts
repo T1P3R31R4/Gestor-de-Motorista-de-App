@@ -9,7 +9,15 @@ export function parseMoney(value: string | undefined | null, fallback = 0): numb
   if (value == null || value === '') {
     return fallback;
   }
-  const normalized = String(value).trim().replace(',', '.');
+
+  // Mantem apenas numeros, separadores decimais e sinal para evitar parse parcial incorreto.
+  const cleaned = String(value).trim().replace(/[^\d.,-]/g, '');
+
+  // Se houver virgula, assume formato BR e remove pontos de milhar.
+  const normalized = cleaned.includes(',')
+    ? cleaned.replace(/\./g, '').replace(',', '.')
+    : cleaned;
+
   const parsed = parseFloat(normalized);
   return Number.isFinite(parsed) ? parsed : fallback;
 }
