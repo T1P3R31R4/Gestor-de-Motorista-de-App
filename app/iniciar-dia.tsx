@@ -54,6 +54,10 @@ export default function IniciarDiaScreen() {
 
     } catch (error) {
       logger.error({ context: 'IniciarDia.handleIniciar', message: 'Falha ao iniciar turno.', error });
+      if (error instanceof Error && error.message.toLowerCase().includes('turno aberto')) {
+        Alert.alert('Turno em andamento', 'Ja existe um turno aberto. Feche o turno atual antes de iniciar outro.');
+        return;
+      }
       Alert.alert("Erro", "Falha ao salvar no banco de dados.");
     } finally {
       setSalvando(false);

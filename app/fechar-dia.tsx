@@ -2,12 +2,12 @@ import BaseModal from '@/components/BaseModal';
 import { colors } from '@/constants/AppColors';
 import { useData } from '@/contexts/DataContext';
 import {
+  closeShiftWithRides,
+  getMaxFuelKmInRange,
   getOpenShiftId,
   getShiftStartKm,
   getShiftTimeRange,
   getWorkedHoursToday,
-  insertRide,
-  updateShiftEnd
 } from '@/database/services';
 import { logger } from '@/utils/logger';
 import { parseMoney } from '@/utils/parseMoney';
@@ -93,7 +93,13 @@ export default function FecharDiaScreen() {
 
   const handleFinalizar = async () => {
     if (!kmFinal) return Alert.alert("Erro", "Informe a quilometragem final.");
-    if (parseInt(kmFinal) < kmInicial) return Alert.alert("Erro", "Km final menor que inicial.");
+
+    const kmFinalNum = parseInt(kmFinal, 10);
+    if (!Number.isFinite(kmFinalNum) || kmFinalNum <= 0) {
+      return Alert.alert("Erro", "Quilometragem final invalida. Informe um numero maior que zero.");
+    }
+
+    if (kmFinalNum < kmInicial) return Alert.alert("Erro", "Km final menor que inicial.");
 
     const temErro = ganhos.some(g => (g.valor && !g.quantidade) || (!g.valor && g.quantidade));
     if (temErro) return Alert.alert("Atenção", "Preencha o valor E a quantidade de viagens para cada app.");
@@ -134,22 +140,31 @@ export default function FecharDiaScreen() {
       const dataHoraFim = new Date().toISOString();
       const timeRange = await getShiftTimeRange(shiftId);
 
-      await updateShiftEnd(shiftId, dataHoraFim, parseInt(kmFinal, 10));
+      const kmFinalNum = parseInt(kmFinal, 10);
+      if (!Number.isFinite(kmFinalNum) || kmFinalNum <= 0) {
+        throw new Error('Quilometragem final invalida.');
+      }
 
-      for (const ganho of ganhos) {
-        const valorFormatado = parseMoney(ganho.valor);
-        const qtdFormatada = parseInt(ganho.quantidade, 10);
-
-        if (valorFormatado > 0) {
-          await insertRide(
-            shiftId,
-            ganho.plataforma,
-            valorFormatado,
-            qtdFormatada,
-            dataHoraFim
+      if (timeRange?.start_time) {
+        const maxFuelKmNoTurno = await getMaxFuelKmInRange(timeRange.start_time, dataHoraFim);
+        if (maxFuelKmNoTurno !== null && kmFinalNum < maxFuelKmNoTurno) {
+          Alert.alert(
+            'Erro de quilometragem',
+            `Km final (${kmFinalNum}) menor que o abastecimento registrado no turno (${maxFuelKmNoTurno}). Corrija para continuar.`
           );
+          return;
         }
       }
+
+      const ridesPayload = ganhos
+        .map((ganho) => ({
+          platform: ganho.plataforma,
+          amount: parseMoney(ganho.valor),
+          rideCount: parseInt(ganho.quantidade, 10),
+        }))
+        .filter((ride) => ride.amount > 0 && Number.isFinite(ride.rideCount) && ride.rideCount > 0);
+
+      await closeShiftWithRides(shiftId, dataHoraFim, kmFinalNum, ridesPayload);
 
       await atualizarDados();
       const horasTrabalhadas = timeRange?.start_time

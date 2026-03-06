@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "GestorMotorista",
+    "name": "Uber Lucrativo",
     "slug": "gestor-motorista",
     "scheme": "gestormotorista",
     "version": "1.0.0",
@@ -14,13 +14,14 @@
     },
     "android": {
       "adaptiveIcon": {
-        "foregroundImage": "./assets/android-icon-foreground.png",
+        "foregroundImage": "./assets/android-icon-monochrome.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png",
         "backgroundColor": "#121212"
       },
       "splash": {
         "backgroundColor": "#121212",
         "image": "./assets/splash.png",
-        "resizeMode": "contain"
+        "resizeMode": "cover"
       },
       "edgeToEdgeEnabled": true,
       "package": "com.tiago.uberlucrativo"
@@ -37,10 +38,11 @@
         "expo-splash-screen",
         {
           "image": "./assets/splash.png",
-          "resizeMode": "contain",
+          "resizeMode": "cover",
           "backgroundColor": "#121212"
         }
-      ]
+      ],
+      "@sentry/react-native"
     ],
     "experiments": {
       "typedRoutes": true
