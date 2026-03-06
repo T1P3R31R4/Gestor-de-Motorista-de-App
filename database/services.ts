@@ -1,12 +1,11 @@
 import {
-  BACKUP_VERSION,
-  DatabaseBackup,
-  TABLE_NAMES,
-  validateBackupOrThrow,
+    BACKUP_VERSION,
+    DatabaseBackup,
+    TABLE_NAMES,
+    validateBackupOrThrow,
 } from '@/utils/backupValidation';
 import * as SQLite from 'expo-sqlite';
-
-const DB_NAME = 'uberlucrativo.db';
+import { getDatabase } from './connection';
 
 // =============================================================================
 // TIPOS
@@ -196,7 +195,7 @@ export interface LucratividadeData {
 // =============================================================================
 
 async function getDb() {
-  return SQLite.openDatabaseAsync(DB_NAME);
+  return getDatabase();
 }
 
 function formatHoursToHuman(totalHours: number): string {
@@ -264,19 +263,45 @@ export async function saveOnboardingAndStart(data: {
   manutencao?: { id: number; lastKm: number; intervalKm: number; notes: string }[];
 }): Promise<void> {
   const db = await getDb();
-  if (data.driverName !== undefined) await saveSetting('driver_name', data.driverName);
-  if (data.metaMensal !== undefined) await saveSetting('meta_mensal', data.metaMensal.toString());
-  if (data.carModel !== undefined) await saveSetting('car_model', data.carModel);
-  if (data.carPlate !== undefined) await saveSetting('car_plate', data.carPlate);
-  if (data.carYear !== undefined) await saveSetting('car_year', data.carYear);
-  if (data.kmAtual !== undefined) await saveSetting('km_atual', data.kmAtual.toString());
-  if (data.consumoEstimado !== undefined) await saveSetting('consumo_estimado', data.consumoEstimado.toString());
-  if (data.manutencao?.length) {
-    for (const m of data.manutencao) {
-      await updateMaintenanceReminder(m.id, m.lastKm, m.intervalKm, m.notes);
+  await db.execAsync('BEGIN TRANSACTION;');
+  try {
+    if (data.driverName !== undefined) {
+      await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['driver_name', data.driverName]);
     }
+    if (data.metaMensal !== undefined) {
+      await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['meta_mensal', data.metaMensal.toString()]);
+    }
+    if (data.carModel !== undefined) {
+      await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['car_model', data.carModel]);
+    }
+    if (data.carPlate !== undefined) {
+      await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['car_plate', data.carPlate]);
+    }
+    if (data.carYear !== undefined) {
+      await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['car_year', data.carYear]);
+    }
+    if (data.kmAtual !== undefined) {
+      await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['km_atual', data.kmAtual.toString()]);
+    }
+    if (data.consumoEstimado !== undefined) {
+      await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['consumo_estimado', data.consumoEstimado.toString()]);
+    }
+
+    if (data.manutencao?.length) {
+      for (const m of data.manutencao) {
+        await db.runAsync(
+          'UPDATE maintenance_reminders SET last_km = ?, interval_km = ?, notes = ? WHERE id = ?',
+          [m.lastKm, m.intervalKm, m.notes, m.id]
+        );
+      }
+    }
+
+    await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['onboarding_completed', '1']);
+    await db.execAsync('COMMIT;');
+  } catch (error) {
+    await db.execAsync('ROLLBACK;');
+    throw error;
   }
-  await saveSetting('onboarding_completed', '1');
 }
 
 export async function getVehicleSettings(): Promise<VehicleSettings> {
@@ -483,7 +508,20 @@ export async function deleteExpense(id: number): Promise<void> {
 
 export async function getMaintenanceReminders(): Promise<MaintenanceReminder[]> {
   const db = await getDb();
-  return db.getAllAsync<MaintenanceReminder>('SELECT * FROM maintenance_reminders');
+  const rows = await db.getAllAsync<MaintenanceReminder>('SELECT * FROM maintenance_reminders ORDER BY id ASC');
+  if (rows.length > 0) {
+    return rows;
+  }
+
+  // Auto-recuperacao para bases antigas/parciais onde a tabela existe, mas sem dados base.
+  await db.execAsync(`
+    INSERT OR IGNORE INTO maintenance_reminders (id, title, last_km, interval_km, notes) VALUES
+    (1, 'Troca de Óleo e Filtro', 0, 10000, ''),
+    (2, 'Rodízio de Pneus', 0, 10000, ''),
+    (3, 'Correia Dentada', 0, 50000, '');
+  `);
+
+  return db.getAllAsync<MaintenanceReminder>('SELECT * FROM maintenance_reminders ORDER BY id ASC');
 }
 
 export async function updateMaintenanceReminder(

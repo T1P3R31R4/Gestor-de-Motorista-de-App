@@ -58,7 +58,8 @@ export default function IniciarDiaScreen() {
         Alert.alert('Turno em andamento', 'Ja existe um turno aberto. Feche o turno atual antes de iniciar outro.');
         return;
       }
-      Alert.alert("Erro", "Falha ao salvar no banco de dados.");
+      const detalhe = error instanceof Error ? error.message : 'Erro desconhecido.';
+      Alert.alert('Erro', `Falha ao salvar no banco de dados.\n\nDetalhe: ${detalhe}`);
     } finally {
       setSalvando(false);
     }

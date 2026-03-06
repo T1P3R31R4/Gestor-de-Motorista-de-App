@@ -11,7 +11,7 @@ import { parseMoney } from '@/utils/parseMoney';
 import { Ionicons } from '@expo/vector-icons';
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useEffect, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useResetToOnboarding } from '../_layout';
@@ -34,12 +34,29 @@ export default function ConfiguracoesScreen() {
     }
   }, [dados]);
 
-  useEffect(() => {
-    getAllSettings().then((s) => {
-      setNome(s['driver_name'] || '');
-      setMinTurnosRecomendacao(s['recommendation_min_turns_window'] || '3');
-    });
-  }, []);
+  useFocusEffect(
+    React.useCallback(() => {
+      let cancelled = false;
+
+      (async () => {
+        try {
+          const s = await getAllSettings();
+          if (cancelled) return;
+          setNome(s['driver_name'] || '');
+          setMinTurnosRecomendacao(s['recommendation_min_turns_window'] || '3');
+        } catch (error) {
+          logger.error({ context: 'Configuracoes.loadSettings', message: 'Falha ao carregar configuracoes do banco.', error });
+          if (!cancelled) {
+            Alert.alert('Erro', 'Nao foi possivel carregar as configuracoes do banco.');
+          }
+        }
+      })();
+
+      return () => {
+        cancelled = true;
+      };
+    }, [])
+  );
 
   const handleSalvar = async () => {
     const metaNum = parseMoney(meta);
@@ -62,18 +79,23 @@ export default function ConfiguracoesScreen() {
       return;
     }
 
-    await salvarConfiguracoes(metaNum, consumoNum, {
-      driverName: nome.trim() || undefined,
-      custoPrevisto: custoPrevistoNum,
-      recomendacaoMinTurnosJanela: minTurnosNum,
-    });
-    
-    Alert.alert('Sucesso', 'Configurações salvas! 💾', [
-      {
-        text: 'OK',
-        onPress: () => router.back(),
-      },
-    ]);
+    try {
+      await salvarConfiguracoes(metaNum, consumoNum, {
+        driverName: nome.trim() || undefined,
+        custoPrevisto: custoPrevistoNum,
+        recomendacaoMinTurnosJanela: minTurnosNum,
+      });
+
+      Alert.alert('Sucesso', 'Configurações salvas! 💾', [
+        {
+          text: 'OK',
+          onPress: () => router.back(),
+        },
+      ]);
+    } catch (error) {
+      logger.error({ context: 'Configuracoes.handleSalvar', message: 'Falha ao salvar configuracoes.', error });
+      Alert.alert('Erro', 'Nao foi possivel salvar as configuracoes.');
+    }
   };
 
   const handleExportarBackup = async () => {
@@ -150,7 +172,18 @@ export default function ConfiguracoesScreen() {
       'Apaga corridas, abastecimentos e despesas. Manutenção e configurações são mantidos.',
       [
         { text: 'Cancelar', style: 'cancel' },
-        { text: 'Apagar', style: 'destructive', onPress: resetarBancoDeDados },
+        {
+          text: 'Apagar',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await resetarBancoDeDados();
+            } catch (error) {
+              logger.error({ context: 'Configuracoes.handleResetFinanceiro', message: 'Falha ao limpar dados financeiros.', error });
+              Alert.alert('Erro', 'Nao foi possivel limpar os dados financeiros.');
+            }
+          },
+        },
       ]
     );
   };

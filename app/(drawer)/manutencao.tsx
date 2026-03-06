@@ -36,8 +36,14 @@ export default function ManutencaoScreen() {
   const [detalhes, setDetalhes] = useState('');
 
   const carregarLembretes = async () => {
-    const result = await getMaintenanceReminders();
-    setLembretes(result);
+    try {
+      const result = await getMaintenanceReminders();
+      setLembretes(result);
+    } catch (error) {
+      logger.error({ context: 'Manutencao.carregarLembretes', message: 'Falha ao carregar lembretes de manutencao.', error });
+      Alert.alert('Erro', 'Nao foi possivel carregar os lembretes de manutencao.');
+      setLembretes([]);
+    }
   };
 
   useFocusEffect(

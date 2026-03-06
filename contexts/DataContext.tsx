@@ -1,7 +1,7 @@
 import {
-  getDashboardData,
-  resetFinancialData,
-  saveConfigSettings
+    getDashboardData,
+    resetFinancialData,
+    saveConfigSettings
 } from '@/database/services';
 import { logger } from '@/utils/logger';
 import React, { createContext, ReactNode, useContext, useEffect, useState } from 'react';
@@ -133,6 +133,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       await atualizarDados();
     } catch (error) {
       logger.error({ context: 'DataContext.salvarConfiguracoes', message: 'Erro ao salvar configurações.', error });
+      throw error;
     }
   };
 
@@ -142,6 +143,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       await atualizarDados();
     } catch (error) {
       logger.error({ context: 'DataContext.resetarBancoDeDados', message: 'Erro ao resetar dados financeiros.', error });
+      throw error;
     }
   };
 

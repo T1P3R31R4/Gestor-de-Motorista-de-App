@@ -1,8 +1,8 @@
 import { colors } from '@/constants/AppColors';
 import {
-  getMaintenanceReminders,
-  importDatabaseBackup,
-  saveOnboardingAndStart,
+    getMaintenanceReminders,
+    importDatabaseBackup,
+    saveOnboardingAndStart,
 } from '@/database/services';
 import { logger } from '@/utils/logger';
 import { parseMoney } from '@/utils/parseMoney';
@@ -11,16 +11,16 @@ import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert,
-  Animated,
-  KeyboardAvoidingView,
-  Platform,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  View,
+    Alert,
+    Animated,
+    KeyboardAvoidingView,
+    Platform,
+    ScrollView,
+    StyleSheet,
+    Text,
+    TextInput,
+    TouchableOpacity,
+    View,
 } from 'react-native';
 
 interface OnboardingProps {
@@ -53,7 +53,21 @@ export default function OnboardingScreen({ onComplete }: OnboardingProps) {
   const successScale = useRef(new Animated.Value(1)).current;
 
   useEffect(() => {
-    getMaintenanceReminders().then(setLembretes);
+    let cancelled = false;
+    (async () => {
+      try {
+        const rows = await getMaintenanceReminders();
+        if (!cancelled) {
+          setLembretes(rows);
+        }
+      } catch (error) {
+        logger.error({ context: 'Onboarding.loadMaintenanceReminders', message: 'Falha ao carregar lembretes no onboarding.', error });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {

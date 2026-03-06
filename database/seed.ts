@@ -1,8 +1,8 @@
 import { logger } from '@/utils/logger';
-import * as SQLite from 'expo-sqlite';
+import { getDatabase } from './connection';
 
 export async function seedDatabase() {
-  const db = await SQLite.openDatabaseAsync('uberlucrativo.db');
+  const db = await getDatabase();
 
   // Verifica se já tem dados para não duplicar (Se tiver rides, aborta)
   const check = await db.getFirstAsync<{ count: number }>('SELECT count(*) as count FROM shifts');

@@ -1,8 +1,26 @@
 import { logger } from '@/utils/logger';
 import * as SQLite from 'expo-sqlite';
+import { getDatabase } from './connection';
+
+async function ensureColumnExists(
+  db: SQLite.SQLiteDatabase,
+  tableName: string,
+  columnName: string,
+  alterSql: string
+) {
+  const info = await db.getAllAsync<{ name: string }>(`PRAGMA table_info(${tableName});`);
+  const exists = info.some((col) => col.name === columnName);
+  if (exists) return;
+
+  logger.warn({
+    context: 'Database.initialize',
+    message: `Coluna ausente detectada (${tableName}.${columnName}). Aplicando auto-reparo do schema.`,
+  });
+  await db.execAsync(alterSql);
+}
 
 export async function initializeDatabase() {
-  const db = await SQLite.openDatabaseAsync('uberlucrativo.db');
+  const db = await getDatabase();
 
   // ============================================================
   // 🧹 LIMPEZA DE VERSÕES ANTIGAS (CRUCIAL PARA O SEU ERRO)
@@ -26,6 +44,7 @@ export async function initializeDatabase() {
 
   await db.execAsync(`
     PRAGMA journal_mode = WAL;
+    PRAGMA busy_timeout = 5000;
 
     -- Agora sim, cria a tabela correta com ID (se não existir)
     CREATE TABLE IF NOT EXISTS db_version (
@@ -94,6 +113,34 @@ export async function initializeDatabase() {
       annual_amount REAL NOT NULL DEFAULT 0,
       enabled INTEGER NOT NULL DEFAULT 1
     );
+  `);
+
+  // Auto-reparo de schema: cobre casos em que o db_version ficou inconsistente
+  // com a estrutura real das tabelas (instalacoes antigas/atualizacoes interrompidas).
+  await ensureColumnExists(db, 'rides', 'ride_count', "ALTER TABLE rides ADD COLUMN ride_count INTEGER DEFAULT 1;");
+  await ensureColumnExists(db, 'shifts', 'total_breaks', "ALTER TABLE shifts ADD COLUMN total_breaks INTEGER DEFAULT 0;");
+  await ensureColumnExists(db, 'expenses', 'is_personal', "ALTER TABLE expenses ADD COLUMN is_personal BOOLEAN DEFAULT 0;");
+  await ensureColumnExists(db, 'maintenance_reminders', 'notes', "ALTER TABLE maintenance_reminders ADD COLUMN notes TEXT DEFAULT '';");
+
+  // Garante dados-base essenciais mesmo se o db_version estiver correto,
+  // mas as tabelas estiverem parcialmente vazias por migracao/interrupcao.
+  await db.execAsync(`
+    INSERT OR IGNORE INTO maintenance_reminders (id, title, last_km, interval_km, notes) VALUES
+    (1, 'Troca de Óleo e Filtro', 0, 10000, ''),
+    (2, 'Rodízio de Pneus', 0, 10000, ''),
+    (3, 'Correia Dentada', 0, 50000, '');
+
+    INSERT OR IGNORE INTO settings (key, value) VALUES ('meta_mensal', '4000');
+    INSERT OR IGNORE INTO settings (key, value) VALUES ('consumo_estimado', '10.0');
+    INSERT OR IGNORE INTO settings (key, value) VALUES ('custo_previsto', '0.30');
+    INSERT OR IGNORE INTO settings (key, value) VALUES ('recommendation_min_turns_window', '3');
+    INSERT OR IGNORE INTO settings (key, value) VALUES ('mei_enabled', '1');
+    INSERT OR IGNORE INTO settings (key, value) VALUES ('mei_tax_rate', '0.06');
+    INSERT OR IGNORE INTO settings (key, value) VALUES ('backup_last_exported_at', '');
+
+    INSERT OR IGNORE INTO fixed_costs (name, annual_amount, enabled) VALUES ('IPVA', 0, 1);
+    INSERT OR IGNORE INTO fixed_costs (name, annual_amount, enabled) VALUES ('Seguro', 0, 1);
+    INSERT OR IGNORE INTO fixed_costs (name, annual_amount, enabled) VALUES ('Financiamento', 0, 1);
   `);
 
   // ============================================================

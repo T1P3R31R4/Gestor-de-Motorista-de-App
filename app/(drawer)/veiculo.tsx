@@ -20,9 +20,9 @@ export default function VeiculoScreen() {
   const carregarDadosVeiculo = async () => {
     try {
       const settings = await getVehicleSettings();
-      if (settings.car_model) setModelo(settings.car_model);
-      if (settings.car_plate) setPlaca(settings.car_plate);
-      if (settings.car_year) setAno(settings.car_year);
+      setModelo(settings.car_model ?? '');
+      setPlaca(settings.car_plate ?? '');
+      setAno(settings.car_year ?? '');
     } catch (error) {
       logger.error({ context: 'Veiculo.carregarDadosVeiculo', message: 'Falha ao carregar dados do veículo.', error });
     }
