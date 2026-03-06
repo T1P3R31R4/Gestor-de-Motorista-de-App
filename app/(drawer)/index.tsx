@@ -5,47 +5,58 @@ import { getAllSettings } from '@/database/services';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useState } from 'react';
-import { ScrollView, StatusBar, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { StatusBar, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+
+const HORAS_DIA_LIMITE = 12;
+
+function formatHoursToHuman(totalHours: number): string {
+  if (!Number.isFinite(totalHours) || totalHours <= 0) return '0h 00m';
+  const h = Math.floor(totalHours);
+  const m = Math.round((totalHours - h) * 60);
+  return `${h}h ${m.toString().padStart(2, '0')}m`;
+}
 
 export default function HomeScreen() {
   const router = useRouter();
-  const { dados, getCustoPorKm, turnoAbertoId } = useData();
+  const { dados, getCustoPorKm, turnoAbertoId, atualizarDados } = useData();
   const [nomeMotorista, setNomeMotorista] = useState<string>('');
 
   useFocusEffect(
     useCallback(() => {
       getAllSettings().then((s) => setNomeMotorista(s['driver_name'] || ''));
-    }, [])
+      void atualizarDados();
+    }, [atualizarDados])
   );
 
-  const custoKm = getCustoPorKm ? getCustoPorKm() : "0.00";
+  const custoKm = getCustoPorKm ? getCustoPorKm() : '0.00';
 
-  const progressoMeta = dados.metaMensal > 0 ? (dados.faturamento / dados.metaMensal) : 0;
+  const progressoMeta = dados.metaMensal > 0 ? dados.faturamento / dados.metaMensal : 0;
   const porcentagemMeta = Math.min(100, Math.round(progressoMeta * 100));
+
+  const horasHoje = Math.max(dados.horasTrabalhadasHojeDecimal || 0, 0);
+  const horasHojePct = (horasHoje / HORAS_DIA_LIMITE) * 100;
+  const horasHojePctClamped = Math.min(100, Math.round(horasHojePct));
+  const horasExcedidas = Math.max(horasHoje - HORAS_DIA_LIMITE, 0);
+  const barraHorasColor = horasExcedidas > 0 ? colors.danger : colors.primary;
 
   const getCorCusto = () => {
     const valor = parseFloat(custoKm);
-    if (valor > 1.00) return colors.danger;
-    if (valor > 0.70) return colors.warning;
+    if (valor > 1.0) return colors.danger;
+    if (valor > 0.7) return colors.warning;
     return colors.primary;
   };
 
   const corLucroOp = dados.lucroOperacional >= 0 ? colors.primary : colors.danger;
-  const diasSemBackup = dados.backupLastExportedAt
-    ? Math.floor((Date.now() - new Date(dados.backupLastExportedAt).getTime()) / 86400000)
-    : 999;
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.scrollContent}>
+    <View style={styles.container}>
       <StatusBar barStyle="light-content" backgroundColor={colors.background} />
 
       <View style={styles.header}>
         <View style={styles.headerRow}>
           <View>
-            <Text style={styles.greeting}>
-              {nomeMotorista ? `Olá, ${nomeMotorista}` : 'Uber Lucrativo'}
-            </Text>
-            <Text style={styles.subGreeting}>Visão Geral do Negócio</Text>
+            <Text style={styles.greeting}>{nomeMotorista ? `Ola, ${nomeMotorista}` : 'Uber Lucrativo'}</Text>
+            <Text style={styles.subGreeting}>Visao Geral do Negocio</Text>
           </View>
           <TouchableOpacity onPress={() => router.push('/configuracoes')}>
             <Ionicons name="settings-outline" size={24} color={colors.textSecondary} />
@@ -60,13 +71,31 @@ export default function HomeScreen() {
           <View style={styles.progressBarBackground}>
             <View style={[styles.progressBarFill, { width: `${porcentagemMeta}%` }]} />
           </View>
+
+          <View style={styles.goalRowHours}>
+            <Text style={styles.goalText}>Horas trabalhadas hoje: {dados.horasTrabalhadasHoje}</Text>
+            {horasExcedidas > 0 ? (
+              <Text style={[styles.goalText, { color: colors.danger }]}>+{formatHoursToHuman(horasExcedidas)}</Text>
+            ) : (
+              <Text style={[styles.goalText, { color: colors.primary }]}>{horasHojePctClamped}%</Text>
+            )}
+          </View>
+          <Text style={styles.hoursSuggestion}>Sugestao: trabalhar no maximo 12h por dia.</Text>
+          <View style={styles.progressBarBackground}>
+            <View
+              style={[
+                styles.progressBarFill,
+                { width: `${Math.min(100, horasHojePct)}%`, backgroundColor: barraHorasColor },
+              ]}
+            />
+          </View>
         </View>
       </View>
 
-      {dados ? (
+      <View style={styles.mainContent}>
         <View style={styles.grid}>
           <DashboardCard
-            title="Caixa Atual (Mão)"
+            title="Caixa Atual (Mao)"
             value={dados.saldoCaixa?.toFixed(2)}
             unit="R$"
             alertColor={dados.saldoCaixa >= 0 ? colors.text : colors.danger}
@@ -91,86 +120,58 @@ export default function HomeScreen() {
             alertColor={colors.danger}
           />
 
+          <DashboardCard title="Custo por Km" value={custoKm} unit="R$" alertColor={getCorCusto()} />
           <DashboardCard
-            title="Custo por Km"
-            value={custoKm}
-            unit="R$"
-            alertColor={getCorCusto()}
-          />
-          <DashboardCard
-            title="Consumo Médio"
+            title="Consumo Medio"
             value={`${dados.consumoMedio > 0 ? dados.consumoMedio : dados.consumoEstimado} Km/L`}
-            unit={dados.consumoMedio > 0 ? "" : "(Est.)"}
-          />
-
-          <DashboardCard
-            title="Horas Trabalhadas (Hoje)"
-            value={dados.horasTrabalhadasHoje}
-            unit=""
-          />
-          <DashboardCard
-            title="Media Lucro/Hora (Mes)"
-            value={dados.mediaLucroHoraMes.toFixed(2)}
-            unit="R$"
-            alertColor={dados.mediaLucroHoraMes >= 0 ? colors.primary : colors.danger}
+            unit={dados.consumoMedio > 0 ? '' : '(Est.)'}
           />
         </View>
-      ) : (
-        <Text style={styles.loadingText}>Carregando dados...</Text>
-      )}
-
-      <View style={styles.insightsBox}>
-        <Text style={styles.insightsTitle}>Reservas Inteligentes</Text>
-        <Text style={styles.insightText}>Custos fixos: guarde R$ {dados.reservaCustosFixosDia.toFixed(2)} por dia.</Text>
-        <Text style={styles.insightText}>MEI (DAS): separar R$ {dados.meiDasEstimadoMes.toFixed(2)} neste mes.</Text>
-        {diasSemBackup >= 15 && (
-          <Text style={[styles.insightText, { color: colors.warning }]}>Voce nao faz backup ha {diasSemBackup} dias. Exporte em Configuracoes.</Text>
-        )}
-      </View>
-
-      <View style={styles.insightsBox}>
-        <Text style={styles.insightsTitle}>Turno Dia x Noite</Text>
-        <Text style={styles.insightText}>Melhor em receita/h: {dados.comparativoTurnos.melhorTurnoReceitaHora}</Text>
-        <Text style={styles.insightText}>Melhor em lucro/h: {dados.comparativoTurnos.melhorTurnoLucroHora}</Text>
-        <Text style={styles.insightText}>Dia: R$ {dados.comparativoTurnos.dia.receitaHora.toFixed(2)}/h receita | R$ {dados.comparativoTurnos.dia.custoHora.toFixed(2)}/h custo | R$ {dados.comparativoTurnos.dia.lucroHora.toFixed(2)}/h lucro</Text>
-        <Text style={styles.insightText}>Noite: R$ {dados.comparativoTurnos.noite.receitaHora.toFixed(2)}/h receita | R$ {dados.comparativoTurnos.noite.custoHora.toFixed(2)}/h custo | R$ {dados.comparativoTurnos.noite.lucroHora.toFixed(2)}/h lucro</Text>
-        <Text style={styles.insightText}>{dados.comparativoTurnos.insight}</Text>
-      </View>
-
-      <View style={styles.insightsBox}>
-        <Text style={styles.insightsTitle}>Janela Recomendada (30 dias)</Text>
-        <Text style={styles.insightText}>Melhor horario: {dados.recomendacaoHorario30Dias.janela}</Text>
-        <Text style={styles.insightText}>Amostra: {dados.recomendacaoHorario30Dias.turnos} turnos | {dados.recomendacaoHorario30Dias.horas.toFixed(1)}h</Text>
-        <Text style={styles.insightText}>Receita/h: R$ {dados.recomendacaoHorario30Dias.receitaHora.toFixed(2)} | Custo/h: R$ {dados.recomendacaoHorario30Dias.custoHora.toFixed(2)} | Lucro/h: R$ {dados.recomendacaoHorario30Dias.lucroHora.toFixed(2)}</Text>
-        <Text style={styles.insightText}>Ganho vs media: {dados.recomendacaoHorario30Dias.ganhoVsMedia >= 0 ? '+' : ''}R$ {dados.recomendacaoHorario30Dias.ganhoVsMedia.toFixed(2)}/h</Text>
-        <Text style={styles.insightText}>{dados.recomendacaoHorario30Dias.insight}</Text>
       </View>
 
       <View style={styles.actionsContainer}>
         {!turnoAbertoId ? (
-          <TouchableOpacity style={[styles.actionButton, styles.actionPrimary]} onPress={() => router.push('/iniciar-dia')} activeOpacity={0.7}>
+          <TouchableOpacity
+            style={[styles.actionButton, styles.actionPrimary]}
+            onPress={() => router.push('/iniciar-dia')}
+            activeOpacity={0.7}
+          >
             <Ionicons name="car-sport" size={24} color={colors.textOnPrimary} style={styles.actionIcon} />
             <Text style={styles.actionButtonText}>INICIAR TURNO</Text>
           </TouchableOpacity>
         ) : (
-          <TouchableOpacity style={[styles.actionButton, styles.actionDanger]} onPress={() => router.push('/fechar-dia')} activeOpacity={0.7}>
+          <TouchableOpacity
+            style={[styles.actionButton, styles.actionDanger]}
+            onPress={() => router.push('/fechar-dia')}
+            activeOpacity={0.7}
+          >
             <Ionicons name="stop-circle-outline" size={24} color={colors.text} style={styles.actionIcon} />
             <Text style={[styles.actionButtonText, styles.actionButtonTextLight]}>FINALIZAR TURNO</Text>
           </TouchableOpacity>
         )}
 
         <View style={styles.actionsRow}>
-          <TouchableOpacity style={[styles.actionButton, styles.secondaryButton, { backgroundColor: colors.warning }]} onPress={() => router.push('/abastecer')} activeOpacity={0.7}>
+          <TouchableOpacity
+            style={[styles.actionButton, styles.secondaryButton, { backgroundColor: colors.warning }]}
+            onPress={() => router.push('/abastecer')}
+            activeOpacity={0.7}
+          >
             <Ionicons name="color-fill" size={20} color={colors.textOnPrimary} style={styles.actionIconSmall} />
             <Text style={[styles.actionButtonText, styles.actionButtonTextSmall]}>ABASTECER</Text>
           </TouchableOpacity>
-          <TouchableOpacity style={[styles.actionButton, styles.secondaryButton, { backgroundColor: colors.accentBlue }]} onPress={() => router.push('/despesas')} activeOpacity={0.7}>
+          <TouchableOpacity
+            style={[styles.actionButton, styles.secondaryButton, { backgroundColor: colors.accentBlue }]}
+            onPress={() => router.push('/despesas')}
+            activeOpacity={0.7}
+          >
             <Ionicons name="wallet" size={20} color={colors.text} style={styles.actionIconSmall} />
-            <Text style={[styles.actionButtonText, styles.actionButtonTextSmall, styles.actionButtonTextLight]}>DESPESAS</Text>
+            <Text style={[styles.actionButtonText, styles.actionButtonTextSmall, styles.actionButtonTextLight]}>
+              DESPESAS
+            </Text>
           </TouchableOpacity>
         </View>
       </View>
-    </ScrollView>
+    </View>
   );
 }
 
@@ -180,12 +181,9 @@ const styles = StyleSheet.create({
     backgroundColor: colors.background,
     padding: 20,
   },
-  scrollContent: {
-    paddingBottom: 40,
-  },
   header: {
-    marginTop: 40,
-    marginBottom: 20,
+    marginTop: 18,
+    marginBottom: 10,
   },
   headerRow: {
     flexDirection: 'row',
@@ -202,17 +200,27 @@ const styles = StyleSheet.create({
     fontSize: 16,
   },
   goalContainer: {
-    marginTop: 15,
+    marginTop: 10,
   },
   goalRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     marginBottom: 5,
   },
+  goalRowHours: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginTop: 10,
+  },
   goalText: {
     color: colors.textSecondary,
     fontSize: 12,
     fontWeight: 'bold',
+  },
+  hoursSuggestion: {
+    color: colors.textSecondary,
+    fontSize: 11,
+    marginTop: 2,
   },
   progressBarBackground: {
     height: 8,
@@ -225,13 +233,18 @@ const styles = StyleSheet.create({
     backgroundColor: colors.primary,
     borderRadius: 4,
   },
+  mainContent: {
+    flex: 1,
+    justifyContent: 'center',
+  },
   grid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     justifyContent: 'space-between',
   },
   actionsContainer: {
-    marginTop: 20,
+    marginTop: 8,
+    marginBottom: 8,
     gap: 15,
   },
   actionsRow: {
@@ -273,27 +286,5 @@ const styles = StyleSheet.create({
   },
   actionButtonTextLight: {
     color: colors.text,
-  },
-  loadingText: {
-    color: colors.text,
-  },
-  insightsBox: {
-    marginTop: 6,
-    marginBottom: 6,
-    backgroundColor: colors.surface,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: colors.borderLight,
-    padding: 14,
-    gap: 6,
-  },
-  insightsTitle: {
-    color: colors.text,
-    fontSize: 14,
-    fontWeight: 'bold',
-  },
-  insightText: {
-    color: colors.textSecondary,
-    fontSize: 12,
   },
 });

@@ -2,11 +2,12 @@ import BaseModal from '@/components/BaseModal';
 import { colors } from '@/constants/AppColors';
 import { useData } from '@/contexts/DataContext';
 import {
-    getOpenShiftId,
-    getShiftStartKm,
-    getShiftTimeRange,
-    insertRide,
-    updateShiftEnd
+  getOpenShiftId,
+  getShiftStartKm,
+  getShiftTimeRange,
+  getWorkedHoursToday,
+  insertRide,
+  updateShiftEnd
 } from '@/database/services';
 import { logger } from '@/utils/logger';
 import { parseMoney } from '@/utils/parseMoney';
@@ -155,9 +156,11 @@ export default function FecharDiaScreen() {
         ? Math.max((new Date(dataHoraFim).getTime() - new Date(timeRange.start_time).getTime()) / 36e5, 0)
         : 0;
       const faturamentoHora = horasTrabalhadas > 0 ? totalFaturado / horasTrabalhadas : totalFaturado;
+      const horasHoje = await getWorkedHoursToday();
+      const horasHojeExcesso = Math.max(horasHoje - 12, 0);
 
       Alert.alert("Sucesso! 🏆",
-        `Faturamento: R$ ${totalFaturado.toFixed(2)}\nViagens: ${totalViagens}\nRodagem: ${getRodagem()} Km\nHoras trabalhadas: ${formatHoursToHuman(horasTrabalhadas)}\nReceita/hora: R$ ${faturamentoHora.toFixed(2)}`,
+        `Faturamento: R$ ${totalFaturado.toFixed(2)}\nViagens: ${totalViagens}\nRodagem: ${getRodagem()} Km\nHoras neste turno: ${formatHoursToHuman(horasTrabalhadas)}\nHoras trabalhadas hoje: ${formatHoursToHuman(horasHoje)}\n${horasHojeExcesso > 0 ? `Carga excessiva hoje: +${formatHoursToHuman(horasHojeExcesso)} acima de 12h.` : 'Dentro do limite recomendado de 12h por dia.'}\nReceita/hora: R$ ${faturamentoHora.toFixed(2)}`,
         [{ text: "OK", onPress: () => router.back() }]
       );
 

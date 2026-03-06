@@ -50,6 +50,17 @@ export default function DrawerLayout() {
         />
 
         <Drawer.Screen
+          name="tendencias"
+          options={{
+            drawerLabel: 'Tendencias',
+            headerTitle: 'Tendencias e Insights',
+            drawerIcon: ({ color, size }) => (
+              <Ionicons name="analytics-outline" size={size} color={color} />
+            ),
+          }}
+        />
+
+        <Drawer.Screen
           name="veiculo"
           options={{
             drawerLabel: 'Meu Veículo',

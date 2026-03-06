@@ -1,7 +1,7 @@
 import {
-    getDashboardData,
-    resetFinancialData,
-    saveConfigSettings
+  getDashboardData,
+  resetFinancialData,
+  saveConfigSettings
 } from '@/database/services';
 import { logger } from '@/utils/logger';
 import React, { createContext, ReactNode, useContext, useEffect, useState } from 'react';
@@ -18,6 +18,7 @@ interface DadosVeiculo {
   precoGasolinaMedio: number;
   horasTrabalhadasMes: string;
   horasTrabalhadasHoje: string;
+  horasTrabalhadasHojeDecimal: number;
   mediaReceitaHoraMes: number;
   mediaCustoHoraMes: number;
   mediaLucroHoraMes: number;
@@ -85,6 +86,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
     precoGasolinaMedio: 0,
     horasTrabalhadasMes: "0h 00m",
     horasTrabalhadasHoje: '0h 00m',
+    horasTrabalhadasHojeDecimal: 0,
     mediaReceitaHoraMes: 0,
     mediaCustoHoraMes: 0,
     mediaLucroHoraMes: 0,
@@ -160,6 +162,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         precoGasolinaMedio: dashboard.precoGasolinaMedio,
         horasTrabalhadasMes: dashboard.horasTrabalhadasMes,
         horasTrabalhadasHoje: dashboard.horasTrabalhadasHoje,
+        horasTrabalhadasHojeDecimal: dashboard.horasTrabalhadasHojeDecimal,
         mediaReceitaHoraMes: dashboard.mediaReceitaHoraMes,
         mediaCustoHoraMes: dashboard.mediaCustoHoraMes,
         mediaLucroHoraMes: dashboard.mediaLucroHoraMes,

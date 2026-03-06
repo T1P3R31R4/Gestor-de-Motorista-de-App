@@ -1,8 +1,8 @@
 import {
-    BACKUP_VERSION,
-    DatabaseBackup,
-    TABLE_NAMES,
-    validateBackupOrThrow,
+  BACKUP_VERSION,
+  DatabaseBackup,
+  TABLE_NAMES,
+  validateBackupOrThrow,
 } from '@/utils/backupValidation';
 import * as SQLite from 'expo-sqlite';
 
@@ -41,6 +41,7 @@ export interface DashboardData {
   saldoCaixa: number;
   horasTrabalhadasMes: string;
   horasTrabalhadasHoje: string;
+  horasTrabalhadasHojeDecimal: number;
   mediaReceitaHoraMes: number;
   mediaCustoHoraMes: number;
   mediaLucroHoraMes: number;
@@ -327,6 +328,23 @@ export async function getShiftTimeRange(shiftId: number): Promise<{ start_time: 
   return row ?? null;
 }
 
+export async function getWorkedHoursToday(): Promise<number> {
+  const db = await getDb();
+  const turnosHojeRows = await db.getAllAsync<{ start_time: string; end_time: string | null }>(
+    `SELECT start_time, end_time FROM shifts WHERE date(start_time) = date('now')`
+  );
+
+  let horasHoje = 0;
+  for (const turno of turnosHojeRows) {
+    const start = new Date(turno.start_time);
+    const end = turno.end_time ? new Date(turno.end_time) : new Date();
+    const horas = Math.max((end.getTime() - start.getTime()) / 36e5, 0);
+    horasHoje += horas;
+  }
+
+  return horasHoje;
+}
+
 export async function updateShiftEnd(shiftId: number, endTime: string, endKm: number): Promise<void> {
   const db = await getDb();
   await db.runAsync(
@@ -522,16 +540,7 @@ export async function getDashboardData(): Promise<DashboardData> {
   `);
   const totalH = horasResult[0]?.total ?? 0;
 
-  const turnosHojeRows = await db.getAllAsync<{ start_time: string; end_time: string | null }>(
-    `SELECT start_time, end_time FROM shifts WHERE date(start_time) = date('now')`
-  );
-  let horasHoje = 0;
-  for (const turno of turnosHojeRows) {
-    const start = new Date(turno.start_time);
-    const end = turno.end_time ? new Date(turno.end_time) : new Date();
-    const horas = Math.max((end.getTime() - start.getTime()) / 36e5, 0);
-    horasHoje += horas;
-  }
+  const horasHoje = await getWorkedHoursToday();
 
   const consumoEstimado = parseFloat(settingsMap['consumo_estimado'] ?? '10.0');
   const metaMensal = parseFloat(settingsMap['meta_mensal'] ?? '4000');
@@ -712,6 +721,7 @@ export async function getDashboardData(): Promise<DashboardData> {
     saldoCaixa,
     horasTrabalhadasMes: formatHoursToHuman(totalH),
     horasTrabalhadasHoje: formatHoursToHuman(horasHoje),
+    horasTrabalhadasHojeDecimal: horasHoje,
     mediaReceitaHoraMes,
     mediaCustoHoraMes,
     mediaLucroHoraMes,
