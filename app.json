@@ -1,16 +1,16 @@
 {
   "expo": {
-    "name": "Uber Lucrativo",
+    "name": "Gestor Motorista",
     "slug": "gestor-motorista",
     "scheme": "gestormotorista",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/icon.png",
+    "icon": "./assets/android-icon-monochrome.png",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.tiago.uberlucrativo",
+      "bundleIdentifier": "com.tiago.gestormotorista",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
       }
@@ -19,15 +19,15 @@
       "adaptiveIcon": {
         "foregroundImage": "./assets/android-icon-monochrome.png",
         "monochromeImage": "./assets/android-icon-monochrome.png",
-        "backgroundColor": "#121212"
+        "backgroundColor": "#000000"
       },
       "splash": {
-        "backgroundColor": "#121212",
-        "image": "./assets/splash.png",
+        "backgroundColor": "#000000",
+        "image": "./assets/android-icon-monochrome.png",
         "resizeMode": "cover"
       },
       "edgeToEdgeEnabled": true,
-      "package": "com.tiago.uberlucrativo"
+      "package": "com.tiago.gestormotorista"
     },
     "web": {
       "favicon": "./assets/favicon.png",
@@ -42,7 +42,7 @@
         {
           "image": "./assets/splash.png",
           "resizeMode": "cover",
-          "backgroundColor": "#121212"
+          "backgroundColor": "#000000"
         }
       ],
       "@sentry/react-native"
