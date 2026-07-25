@@ -1,8 +1,8 @@
 import {
-    BACKUP_VERSION,
-    DatabaseBackup,
-    TABLE_NAMES,
-    validateBackupOrThrow,
+  BACKUP_VERSION,
+  DatabaseBackup,
+  TABLE_NAMES,
+  validateBackupOrThrow,
 } from '@/utils/backupValidation';
 import * as SQLite from 'expo-sqlite';
 import { getDatabase } from './connection';
@@ -22,8 +22,12 @@ export interface SettingsMap {
 
 export interface VehicleSettings {
   car_model?: string;
+  vehicle_type?: string;
+  carFuel?: string;
+  carFunction?: string;
   car_plate?: string;
   car_year?: string;
+  workPlatforms?: string;
 }
 
 export interface DashboardData {
@@ -255,11 +259,15 @@ export async function getOnboardingStatus(): Promise<boolean> {
 export async function saveOnboardingAndStart(data: {
   driverName?: string;
   metaMensal?: number;
+  vehicleType?: string;
   carModel?: string;
   carPlate?: string;
   carYear?: string;
   kmAtual?: number;
   consumoEstimado?: number;
+  carFuel?: string;
+  carFunction?: string;
+  workPlatforms?: string; // NOVO: Plataformas de trabalho (Em formato JSON)
   manutencao?: { id: number; lastKm: number; intervalKm: number; notes: string }[];
 }): Promise<void> {
   const db = await getDb();
@@ -270,6 +278,9 @@ export async function saveOnboardingAndStart(data: {
     }
     if (data.metaMensal !== undefined) {
       await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['meta_mensal', data.metaMensal.toString()]);
+    }
+    if (data.vehicleType !== undefined) {
+      await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['vehicle_type', data.vehicleType]);
     }
     if (data.carModel !== undefined) {
       await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['car_model', data.carModel]);
@@ -285,6 +296,17 @@ export async function saveOnboardingAndStart(data: {
     }
     if (data.consumoEstimado !== undefined) {
       await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['consumo_estimado', data.consumoEstimado.toString()]);
+    }
+    if (data.carFuel !== undefined) {
+      await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['car_fuel', data.carFuel]);
+    }
+    if (data.carFunction !== undefined) {
+      await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['car_function', data.carFunction]);
+    }
+    
+    // INSERÇÃO DAS PLATAFORMAS (JSON ARRAY)
+    if (data.workPlatforms !== undefined) {
+      await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['work_platforms', data.workPlatforms]);
     }
 
     if (data.manutencao?.length) {
