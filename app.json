@@ -7,7 +7,6 @@
     "orientation": "portrait",
     "icon": "./assets/android-icon-monochrome.png",
     "userInterfaceStyle": "automatic",
-    "newArchEnabled": true,
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.tiago.gestormotorista",
@@ -21,12 +20,6 @@
         "monochromeImage": "./assets/android-icon-monochrome.png",
         "backgroundColor": "#000000"
       },
-      "splash": {
-        "backgroundColor": "#000000",
-        "image": "./assets/android-icon-monochrome.png",
-        "resizeMode": "cover"
-      },
-      "edgeToEdgeEnabled": true,
       "package": "com.tiago.gestormotorista"
     },
     "web": {
