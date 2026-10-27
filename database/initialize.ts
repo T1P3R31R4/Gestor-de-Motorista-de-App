@@ -124,12 +124,8 @@ export async function initializeDatabase() {
 
   // Garante dados-base essenciais mesmo se o db_version estiver correto,
   // mas as tabelas estiverem parcialmente vazias por migracao/interrupcao.
+  // Planos de manutenção passam a ser injetados por veículo (onboarding/garagem), não globalmente.
   await db.execAsync(`
-    INSERT OR IGNORE INTO maintenance_reminders (id, title, last_km, interval_km, notes) VALUES
-    (1, 'Troca de Óleo e Filtro', 0, 10000, ''),
-    (2, 'Rodízio de Pneus', 0, 10000, ''),
-    (3, 'Correia Dentada', 0, 50000, '');
-
     INSERT OR IGNORE INTO settings (key, value) VALUES ('meta_mensal', '4000');
     INSERT OR IGNORE INTO settings (key, value) VALUES ('consumo_estimado', '10.0');
     INSERT OR IGNORE INTO settings (key, value) VALUES ('custo_previsto', '0.30');
@@ -250,5 +246,104 @@ export async function initializeDatabase() {
     currentVersion = 5;
   }
 
+  // --- MIGRACAO PARA V6 (multi-veiculo e manutencoes adaptativas) ---
+  await migrateToV6(db, currentVersion);
+  currentVersion = Math.max(currentVersion, 6);
+
   logger.info({ context: 'Database.initialize', message: 'Banco de dados pronto e verificado.' });
+}
+
+async function migrateToV6(db: SQLite.SQLiteDatabase, currentVersion: number) {
+  await db.execAsync(`
+    CREATE TABLE IF NOT EXISTS vehicles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      vehicle_type TEXT NOT NULL DEFAULT 'carros',
+      car_function TEXT NOT NULL DEFAULT 'trabalho',
+      car_fuel TEXT,
+      car_model TEXT,
+      car_plate TEXT,
+      car_year TEXT,
+      km_atual INTEGER NOT NULL DEFAULT 0,
+      consumo_estimado REAL,
+      work_platforms TEXT,
+      created_at TEXT
+    );
+  `);
+
+  await ensureColumnExists(db, 'shifts', 'veiculo_id', 'ALTER TABLE shifts ADD COLUMN veiculo_id INTEGER;');
+  await ensureColumnExists(db, 'fuel_logs', 'veiculo_id', 'ALTER TABLE fuel_logs ADD COLUMN veiculo_id INTEGER;');
+  await ensureColumnExists(db, 'expenses', 'veiculo_id', 'ALTER TABLE expenses ADD COLUMN veiculo_id INTEGER;');
+  await ensureColumnExists(db, 'maintenance_reminders', 'veiculo_id', 'ALTER TABLE maintenance_reminders ADD COLUMN veiculo_id INTEGER;');
+  await ensureColumnExists(db, 'maintenance_reminders', 'item_code', "ALTER TABLE maintenance_reminders ADD COLUMN item_code TEXT DEFAULT '';");
+  await ensureColumnExists(db, 'maintenance_reminders', 'last_date', 'ALTER TABLE maintenance_reminders ADD COLUMN last_date TEXT;');
+  await ensureColumnExists(db, 'maintenance_reminders', 'interval_days', 'ALTER TABLE maintenance_reminders ADD COLUMN interval_days INTEGER DEFAULT 0;');
+
+  if (currentVersion >= 6) return;
+
+  logger.info({ context: 'Database.initialize', message: 'Aplicando migração v6 (veículos e plano de manutenção).' });
+
+  const vehicleCount = await db.getFirstAsync<{ n: number }>('SELECT COUNT(*) as n FROM vehicles');
+  if ((vehicleCount?.n ?? 0) === 0) {
+    const settings = await db.getAllAsync<{ key: string; value: string }>('SELECT key, value FROM settings');
+    const map = settings.reduce<Record<string, string>>((acc, row) => ({ ...acc, [row.key]: row.value }), {});
+    const hasVehicleHint = Boolean(
+      map.car_model || map.car_plate || map.km_atual || map.vehicle_type || map.onboarding_completed === '1'
+    );
+
+    if (hasVehicleHint) {
+      const result = await db.runAsync(
+        `INSERT INTO vehicles (
+          vehicle_type, car_function, car_fuel, car_model, car_plate, car_year,
+          km_atual, consumo_estimado, work_platforms, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          map.vehicle_type || 'carros',
+          map.car_function || 'trabalho',
+          map.car_fuel || null,
+          map.car_model || null,
+          map.car_plate || null,
+          map.car_year || null,
+          parseInt(map.km_atual ?? '0', 10) || 0,
+          parseFloat(map.consumo_estimado ?? '10') || 10,
+          map.work_platforms || null,
+          new Date().toISOString(),
+        ]
+      );
+      const vehicleId = result.lastInsertRowId;
+      await db.runAsync(
+        'INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)',
+        ['active_vehicle_id', String(vehicleId)]
+      );
+      await db.runAsync('UPDATE shifts SET veiculo_id = ? WHERE veiculo_id IS NULL', [vehicleId]);
+      await db.runAsync('UPDATE fuel_logs SET veiculo_id = ? WHERE veiculo_id IS NULL', [vehicleId]);
+      await db.runAsync('UPDATE expenses SET veiculo_id = ? WHERE veiculo_id IS NULL', [vehicleId]);
+      await db.runAsync('UPDATE maintenance_reminders SET veiculo_id = ? WHERE veiculo_id IS NULL', [vehicleId]);
+    } else {
+      await db.execAsync('DELETE FROM maintenance_reminders WHERE veiculo_id IS NULL;');
+    }
+  }
+
+  const reminders = await db.getAllAsync<{ id: number; title: string; item_code: string | null }>(
+    'SELECT id, title, item_code FROM maintenance_reminders'
+  );
+  const { inferItemCodeFromTitle, getMaintenancePlan } = await import('@/constants/maintenancePlans');
+  for (const reminder of reminders) {
+    if (reminder.item_code) continue;
+    const code = inferItemCodeFromTitle(reminder.title);
+    const vehicle = await db.getFirstAsync<{ vehicle_type: string; car_fuel: string | null }>(
+      `SELECT v.vehicle_type, v.car_fuel
+       FROM maintenance_reminders m
+       LEFT JOIN vehicles v ON v.id = m.veiculo_id
+       WHERE m.id = ?`,
+      [reminder.id]
+    );
+    const plan = getMaintenancePlan(vehicle?.vehicle_type, vehicle?.car_fuel);
+    const item = plan.find((entry) => entry.code === code);
+    await db.runAsync(
+      'UPDATE maintenance_reminders SET item_code = ?, interval_days = COALESCE(NULLIF(interval_days, 0), ?) WHERE id = ?',
+      [code, item?.intervalDays ?? 0, reminder.id]
+    );
+  }
+
+  await db.runAsync('UPDATE db_version SET version = 6 WHERE id = 1');
 }

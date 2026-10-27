@@ -1,9 +1,16 @@
 import {
+  getMaintenancePlan,
+  inferItemCodeFromTitle,
+  type FuncaoVeiculo,
+  type TipoVeiculoFipe,
+} from '@/constants/maintenancePlans';
+import {
   BACKUP_VERSION,
   DatabaseBackup,
   TABLE_NAMES,
   validateBackupOrThrow,
 } from '@/utils/backupValidation';
+import { lastKmForUnknownHistory } from '@/utils/maintenanceForecast';
 import * as SQLite from 'expo-sqlite';
 import { getDatabase } from './connection';
 
@@ -28,6 +35,34 @@ export interface VehicleSettings {
   car_plate?: string;
   car_year?: string;
   workPlatforms?: string;
+}
+
+export interface VehicleRow {
+  id: number;
+  vehicle_type: TipoVeiculoFipe | string;
+  car_function: FuncaoVeiculo | string;
+  car_fuel: string | null;
+  car_model: string | null;
+  car_plate: string | null;
+  car_year: string | null;
+  km_atual: number;
+  consumo_estimado: number | null;
+  work_platforms: string | null;
+  created_at: string | null;
+}
+
+export interface CreateVehicleInput {
+  vehicleType: string;
+  carFunction: FuncaoVeiculo | string;
+  carFuel?: string;
+  carModel?: string;
+  carPlate?: string;
+  carYear?: string;
+  kmAtual: number;
+  consumoEstimado?: number;
+  workPlatforms?: string;
+  maintenanceLastKm?: Record<string, number>;
+  seedUnknownHistory?: boolean;
 }
 
 export interface DashboardData {
@@ -157,6 +192,10 @@ export interface MaintenanceReminder {
   last_km: number;
   interval_km: number;
   notes: string;
+  veiculo_id?: number | null;
+  item_code?: string | null;
+  last_date?: string | null;
+  interval_days?: number | null;
 }
 
 /** Métrica diária para gráficos de lucratividade */
@@ -200,6 +239,170 @@ export interface LucratividadeData {
 
 async function getDb() {
   return getDatabase();
+}
+
+async function resolveVehicleId(explicit?: number | null): Promise<number | null> {
+  if (explicit != null && Number.isFinite(explicit)) return explicit;
+  const map = await getAllSettings();
+  const parsed = parseInt(map.active_vehicle_id ?? '', 10);
+  if (Number.isFinite(parsed)) return parsed;
+  const db = await getDb();
+  const first = await db.getFirstAsync<{ id: number }>('SELECT id FROM vehicles ORDER BY id ASC LIMIT 1');
+  return first?.id ?? null;
+}
+
+export async function bumpVehicleOdometer(veiculoId: number, km: number): Promise<void> {
+  if (!Number.isFinite(km) || km <= 0) return;
+  const db = await getDb();
+  await db.runAsync(
+    'UPDATE vehicles SET km_atual = CASE WHEN km_atual < ? THEN ? ELSE km_atual END WHERE id = ?',
+    [km, km, veiculoId]
+  );
+}
+
+export async function computeVehicleOdometer(veiculoId: number): Promise<number> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<{ max_km: number | null }>(
+    `SELECT MAX(km) as max_km FROM (
+       SELECT km_atual as km FROM vehicles WHERE id = ?
+       UNION ALL SELECT start_km FROM shifts WHERE veiculo_id = ?
+       UNION ALL SELECT COALESCE(end_km, 0) FROM shifts WHERE veiculo_id = ?
+       UNION ALL SELECT current_km FROM fuel_logs WHERE veiculo_id = ?
+     )`,
+    [veiculoId, veiculoId, veiculoId, veiculoId]
+  );
+  return row?.max_km ?? 0;
+}
+
+export async function estimateDailyKm(veiculoId: number, carFunction?: string | null): Promise<number> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<{ km: number | null; dias: number | null }>(
+    `SELECT
+       SUM(CASE WHEN COALESCE(end_km, start_km) > start_km THEN COALESCE(end_km, start_km) - start_km ELSE 0 END) as km,
+       COUNT(*) as dias
+     FROM shifts
+     WHERE veiculo_id = ?
+       AND end_time IS NOT NULL
+       AND datetime(start_time, 'localtime') >= datetime('now', 'localtime', '-30 day')`,
+    [veiculoId]
+  );
+  if (row?.km && row.dias && row.dias > 0) {
+    return Math.max(10, row.km / row.dias);
+  }
+  return carFunction === 'passeio' ? 30 : 80;
+}
+
+export async function listVehicles(): Promise<VehicleRow[]> {
+  const db = await getDb();
+  return db.getAllAsync<VehicleRow>('SELECT * FROM vehicles ORDER BY id ASC');
+}
+
+export async function getVehicleById(id: number): Promise<VehicleRow | null> {
+  const db = await getDb();
+  return (await db.getFirstAsync<VehicleRow>('SELECT * FROM vehicles WHERE id = ?', [id])) ?? null;
+}
+
+export async function getActiveVehicle(): Promise<VehicleRow | null> {
+  const id = await resolveVehicleId();
+  if (id == null) return null;
+  const vehicle = await getVehicleById(id);
+  if (vehicle) return vehicle;
+  const vehicles = await listVehicles();
+  return vehicles[0] ?? null;
+}
+
+export async function setActiveVehicle(id: number): Promise<void> {
+  await saveSetting('active_vehicle_id', String(id));
+}
+
+export async function seedMaintenancePlanForVehicle(
+  veiculoId: number,
+  vehicleType: string,
+  carFuel: string | null | undefined,
+  opts?: { lastKmByCode?: Record<string, number>; kmAtual?: number; seedUnknownHistory?: boolean }
+): Promise<void> {
+  const db = await getDb();
+  const plan = getMaintenancePlan(vehicleType, carFuel);
+  const kmAtual = opts?.kmAtual ?? 0;
+  const today = new Date().toISOString().slice(0, 10);
+
+  for (const item of plan) {
+    const existing = await db.getFirstAsync<{ id: number }>(
+      'SELECT id FROM maintenance_reminders WHERE veiculo_id = ? AND item_code = ?',
+      [veiculoId, item.code]
+    );
+    if (existing?.id) continue;
+
+    let lastKm = opts?.lastKmByCode?.[item.code];
+    if (lastKm == null && opts?.seedUnknownHistory) {
+      lastKm = lastKmForUnknownHistory(kmAtual, item.intervalKm);
+    }
+    if (lastKm == null) lastKm = 0;
+
+    await db.runAsync(
+      `INSERT INTO maintenance_reminders (
+        title, last_km, interval_km, notes, veiculo_id, item_code, last_date, interval_days
+      ) VALUES (?, ?, ?, '', ?, ?, ?, ?)`,
+      [item.title, lastKm, item.intervalKm, veiculoId, item.code, today, item.intervalDays]
+    );
+  }
+}
+
+export async function createVehicle(data: CreateVehicleInput): Promise<number> {
+  const db = await getDb();
+  const result = await db.runAsync(
+    `INSERT INTO vehicles (
+      vehicle_type, car_function, car_fuel, car_model, car_plate, car_year,
+      km_atual, consumo_estimado, work_platforms, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      data.vehicleType,
+      data.carFunction,
+      data.carFuel ?? null,
+      data.carModel ?? null,
+      data.carPlate ?? null,
+      data.carYear ?? null,
+      data.kmAtual,
+      data.consumoEstimado ?? 10,
+      data.workPlatforms ?? null,
+      new Date().toISOString(),
+    ]
+  );
+  const vehicleId = result.lastInsertRowId;
+  await seedMaintenancePlanForVehicle(vehicleId, data.vehicleType, data.carFuel, {
+    lastKmByCode: data.maintenanceLastKm,
+    kmAtual: data.kmAtual,
+    seedUnknownHistory: data.seedUnknownHistory ?? !data.maintenanceLastKm,
+  });
+  await setActiveVehicle(vehicleId);
+  return vehicleId;
+}
+
+export async function updateVehicle(
+  id: number,
+  fields: Partial<Pick<VehicleRow, 'car_model' | 'car_plate' | 'car_year' | 'car_fuel' | 'car_function' | 'vehicle_type' | 'km_atual' | 'consumo_estimado' | 'work_platforms'>>
+): Promise<void> {
+  const db = await getDb();
+  const current = await getVehicleById(id);
+  if (!current) throw new Error('Veículo não encontrado.');
+  await db.runAsync(
+    `UPDATE vehicles SET
+      vehicle_type = ?, car_function = ?, car_fuel = ?, car_model = ?, car_plate = ?,
+      car_year = ?, km_atual = ?, consumo_estimado = ?, work_platforms = ?
+     WHERE id = ?`,
+    [
+      fields.vehicle_type ?? current.vehicle_type,
+      fields.car_function ?? current.car_function,
+      fields.car_fuel ?? current.car_fuel,
+      fields.car_model ?? current.car_model,
+      fields.car_plate ?? current.car_plate,
+      fields.car_year ?? current.car_year,
+      fields.km_atual ?? current.km_atual,
+      fields.consumo_estimado ?? current.consumo_estimado,
+      fields.work_platforms ?? current.work_platforms,
+      id,
+    ]
+  );
 }
 
 function formatHoursToHuman(totalHours: number): string {
@@ -268,7 +471,7 @@ export async function saveOnboardingAndStart(data: {
   carFuel?: string;
   carFunction?: string;
   workPlatforms?: string; // NOVO: Plataformas de trabalho (Em formato JSON)
-  manutencao?: { id: number; lastKm: number; intervalKm: number; notes: string }[];
+  manutencao?: { id?: number; itemCode?: string; lastKm: number; intervalKm: number; notes: string }[];
 }): Promise<void> {
   const db = await getDb();
   await db.execAsync('BEGIN TRANSACTION;');
@@ -309,12 +512,38 @@ export async function saveOnboardingAndStart(data: {
       await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['work_platforms', data.workPlatforms]);
     }
 
+    const lastKmByCode: Record<string, number> = {};
     if (data.manutencao?.length) {
       for (const m of data.manutencao) {
-        await db.runAsync(
-          'UPDATE maintenance_reminders SET last_km = ?, interval_km = ?, notes = ? WHERE id = ?',
-          [m.lastKm, m.intervalKm, m.notes, m.id]
-        );
+        const code = m.itemCode || inferItemCodeFromTitle(String(m.id));
+        lastKmByCode[code] = m.lastKm;
+      }
+    }
+
+    const vehicleId = await createVehicle({
+      vehicleType: data.vehicleType || 'carros',
+      carFunction: data.carFunction || 'trabalho',
+      carFuel: data.carFuel,
+      carModel: data.carModel,
+      carPlate: data.carPlate,
+      carYear: data.carYear,
+      kmAtual: data.kmAtual ?? 0,
+      consumoEstimado: data.consumoEstimado,
+      workPlatforms: data.workPlatforms,
+      maintenanceLastKm: Object.keys(lastKmByCode).length ? lastKmByCode : undefined,
+      seedUnknownHistory: !Object.keys(lastKmByCode).length,
+    });
+
+    if (data.manutencao?.length) {
+      for (const m of data.manutencao) {
+        if (m.itemCode) {
+          await db.runAsync(
+            `UPDATE maintenance_reminders
+             SET last_km = ?, interval_km = ?, notes = ?
+             WHERE veiculo_id = ? AND item_code = ?`,
+            [m.lastKm, m.intervalKm, m.notes, vehicleId, m.itemCode]
+          );
+        }
       }
     }
 
@@ -327,15 +556,35 @@ export async function saveOnboardingAndStart(data: {
 }
 
 export async function getVehicleSettings(): Promise<VehicleSettings> {
+  const vehicle = await getActiveVehicle();
+  if (vehicle) {
+    return {
+      car_model: vehicle.car_model ?? undefined,
+      vehicle_type: vehicle.vehicle_type,
+      carFuel: vehicle.car_fuel ?? undefined,
+      carFunction: vehicle.car_function,
+      car_plate: vehicle.car_plate ?? undefined,
+      car_year: vehicle.car_year ?? undefined,
+      workPlatforms: vehicle.work_platforms ?? undefined,
+    };
+  }
   const map = await getAllSettings();
   return {
     car_model: map['car_model'],
+    vehicle_type: map['vehicle_type'],
+    carFuel: map['car_fuel'],
+    carFunction: map['car_function'],
     car_plate: map['car_plate'],
-    car_year: map['car_year']
+    car_year: map['car_year'],
+    workPlatforms: map['work_platforms'],
   };
 }
 
 export async function updateVehicleSettings(modelo: string, placa: string, ano: string): Promise<void> {
+  const vehicle = await getActiveVehicle();
+  if (vehicle) {
+    await updateVehicle(vehicle.id, { car_model: modelo, car_plate: placa, car_year: ano });
+  }
   const db = await getDb();
   await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['car_model', modelo]);
   await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['car_plate', placa]);
@@ -346,27 +595,36 @@ export async function updateVehicleSettings(modelo: string, placa: string, ano: 
 // SHIFTS
 // =============================================================================
 
-export async function insertShift(startTime: string, startKm: number): Promise<number> {
+export async function insertShift(startTime: string, startKm: number, veiculoId?: number): Promise<number> {
   const db = await getDb();
+  const vehicleId = await resolveVehicleId(veiculoId);
+  if (vehicleId == null) {
+    throw new Error('Nenhum veículo ativo. Cadastre um veículo antes de iniciar o turno.');
+  }
 
   const openShift = await db.getFirstAsync<{ id: number }>(
-    'SELECT id FROM shifts WHERE end_time IS NULL ORDER BY id DESC LIMIT 1'
+    'SELECT id FROM shifts WHERE end_time IS NULL AND veiculo_id = ? ORDER BY id DESC LIMIT 1',
+    [vehicleId]
   );
   if (openShift?.id) {
     throw new Error('Ja existe um turno aberto. Feche o turno atual antes de iniciar outro.');
   }
 
   const result = await db.runAsync(
-    'INSERT INTO shifts (start_time, start_km) VALUES (?, ?)',
-    [startTime, startKm]
+    'INSERT INTO shifts (start_time, start_km, veiculo_id) VALUES (?, ?, ?)',
+    [startTime, startKm, vehicleId]
   );
+  await bumpVehicleOdometer(vehicleId, startKm);
   return result.lastInsertRowId;
 }
 
-export async function getOpenShiftId(): Promise<number | null> {
+export async function getOpenShiftId(veiculoId?: number): Promise<number | null> {
   const db = await getDb();
+  const vehicleId = await resolveVehicleId(veiculoId);
+  if (vehicleId == null) return null;
   const rows = await db.getAllAsync<{ id: number }>(
-    'SELECT id FROM shifts WHERE end_time IS NULL ORDER BY id DESC LIMIT 1'
+    'SELECT id FROM shifts WHERE end_time IS NULL AND veiculo_id = ? ORDER BY id DESC LIMIT 1',
+    [vehicleId]
   );
   return rows.length > 0 ? rows[0].id : null;
 }
@@ -389,10 +647,14 @@ export async function getShiftTimeRange(shiftId: number): Promise<{ start_time: 
   return row ?? null;
 }
 
-export async function getWorkedHoursToday(): Promise<number> {
+export async function getWorkedHoursToday(veiculoId?: number): Promise<number> {
   const db = await getDb();
+  const vehicleId = await resolveVehicleId(veiculoId);
+  if (vehicleId == null) return 0;
   const turnosHojeRows = await db.getAllAsync<{ start_time: string; end_time: string | null }>(
-    `SELECT start_time, end_time FROM shifts WHERE date(start_time, 'localtime') = date('now', 'localtime')`
+    `SELECT start_time, end_time FROM shifts
+     WHERE veiculo_id = ? AND date(start_time, 'localtime') = date('now', 'localtime')`,
+    [vehicleId]
   );
 
   let horasHoje = 0;
@@ -412,15 +674,19 @@ export async function updateShiftEnd(shiftId: number, endTime: string, endKm: nu
     'UPDATE shifts SET end_time = ?, end_km = ? WHERE id = ?',
     [endTime, endKm, shiftId]
   );
+  const shift = await db.getFirstAsync<{ veiculo_id: number | null }>('SELECT veiculo_id FROM shifts WHERE id = ?', [shiftId]);
+  if (shift?.veiculo_id) await bumpVehicleOdometer(shift.veiculo_id, endKm);
 }
 
-export async function getMaxFuelKmInRange(startTimeIso: string, endTimeIso: string): Promise<number | null> {
+export async function getMaxFuelKmInRange(startTimeIso: string, endTimeIso: string, veiculoId?: number): Promise<number | null> {
   const db = await getDb();
+  const vehicleId = await resolveVehicleId(veiculoId);
   const row = await db.getFirstAsync<{ max_km: number | null }>(
     `SELECT MAX(current_km) as max_km
      FROM fuel_logs
-     WHERE datetime(date) >= datetime(?) AND datetime(date) <= datetime(?)`,
-    [startTimeIso, endTimeIso]
+     WHERE datetime(date) >= datetime(?) AND datetime(date) <= datetime(?)
+       AND (? IS NULL OR veiculo_id = ?)`,
+    [startTimeIso, endTimeIso, vehicleId, vehicleId]
   );
   return row?.max_km ?? null;
 }
@@ -438,6 +704,8 @@ export async function closeShiftWithRides(
       'UPDATE shifts SET end_time = ?, end_km = ? WHERE id = ?',
       [endTime, endKm, shiftId]
     );
+    const shift = await db.getFirstAsync<{ veiculo_id: number | null }>('SELECT veiculo_id FROM shifts WHERE id = ?', [shiftId]);
+    if (shift?.veiculo_id) await bumpVehicleOdometer(shift.veiculo_id, endKm);
 
     for (const ride of rides) {
       if (ride.amount <= 0 || ride.rideCount <= 0) continue;
@@ -482,25 +750,30 @@ export async function insertFuelLog(
   liters: number,
   totalPaid: number,
   pricePerLiter: number,
-  isFullTank: boolean
+  isFullTank: boolean,
+  veiculoId?: number
 ): Promise<void> {
   const db = await getDb();
+  const vehicleId = await resolveVehicleId(veiculoId);
   await db.runAsync(
-    `INSERT INTO fuel_logs (date, current_km, liters, total_paid, price_per_liter, is_full_tank)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-    [date, currentKm, liters, totalPaid, pricePerLiter, isFullTank ? 1 : 0]
+    `INSERT INTO fuel_logs (date, current_km, liters, total_paid, price_per_liter, is_full_tank, veiculo_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [date, currentKm, liters, totalPaid, pricePerLiter, isFullTank ? 1 : 0, vehicleId]
   );
+  if (vehicleId != null) await bumpVehicleOdometer(vehicleId, currentKm);
 }
 
 // =============================================================================
 // EXPENSES
 // =============================================================================
 
-export async function getExpensesByMonth(mesAlvo: string): Promise<ExpenseRow[]> {
+export async function getExpensesByMonth(mesAlvo: string, veiculoId?: number): Promise<ExpenseRow[]> {
   const db = await getDb();
+  const vehicleId = await resolveVehicleId(veiculoId);
+  if (vehicleId == null) return [];
   const rows = await db.getAllAsync<ExpenseRow>(
-    "SELECT * FROM expenses WHERE strftime('%Y-%m', date, 'localtime') = ? ORDER BY date DESC",
-    [mesAlvo]
+    "SELECT * FROM expenses WHERE strftime('%Y-%m', date, 'localtime') = ? AND veiculo_id = ? ORDER BY date DESC",
+    [mesAlvo, vehicleId]
   );
   return rows;
 }
@@ -510,12 +783,14 @@ export async function insertExpense(
   description: string,
   amount: number,
   date: string,
-  isPersonal: boolean
+  isPersonal: boolean,
+  veiculoId?: number
 ): Promise<void> {
   const db = await getDb();
+  const vehicleId = await resolveVehicleId(veiculoId);
   await db.runAsync(
-    'INSERT INTO expenses (category, description, amount, date, is_personal) VALUES (?, ?, ?, ?, ?)',
-    [category, description, amount, date, isPersonal ? 1 : 0]
+    'INSERT INTO expenses (category, description, amount, date, is_personal, veiculo_id) VALUES (?, ?, ?, ?, ?, ?)',
+    [category, description, amount, date, isPersonal ? 1 : 0, vehicleId]
   );
 }
 
@@ -528,35 +803,54 @@ export async function deleteExpense(id: number): Promise<void> {
 // MAINTENANCE
 // =============================================================================
 
-export async function getMaintenanceReminders(): Promise<MaintenanceReminder[]> {
+export async function getMaintenanceReminders(veiculoId?: number): Promise<MaintenanceReminder[]> {
   const db = await getDb();
-  const rows = await db.getAllAsync<MaintenanceReminder>('SELECT * FROM maintenance_reminders ORDER BY id ASC');
-  if (rows.length > 0) {
-    return rows;
-  }
+  const vehicleId = await resolveVehicleId(veiculoId);
+  if (vehicleId == null) return [];
 
-  // Auto-recuperacao para bases antigas/parciais onde a tabela existe, mas sem dados base.
-  await db.execAsync(`
-    INSERT OR IGNORE INTO maintenance_reminders (id, title, last_km, interval_km, notes) VALUES
-    (1, 'Troca de Óleo e Filtro', 0, 10000, ''),
-    (2, 'Rodízio de Pneus', 0, 10000, ''),
-    (3, 'Correia Dentada', 0, 50000, '');
-  `);
+  const rows = await db.getAllAsync<MaintenanceReminder>(
+    'SELECT * FROM maintenance_reminders WHERE veiculo_id = ? ORDER BY id ASC',
+    [vehicleId]
+  );
+  if (rows.length > 0) return rows;
 
-  return db.getAllAsync<MaintenanceReminder>('SELECT * FROM maintenance_reminders ORDER BY id ASC');
+  const vehicle = await getVehicleById(vehicleId);
+  if (!vehicle) return [];
+  await seedMaintenancePlanForVehicle(vehicleId, vehicle.vehicle_type, vehicle.car_fuel, {
+    kmAtual: vehicle.km_atual,
+    seedUnknownHistory: true,
+  });
+  return db.getAllAsync<MaintenanceReminder>(
+    'SELECT * FROM maintenance_reminders WHERE veiculo_id = ? ORDER BY id ASC',
+    [vehicleId]
+  );
 }
 
 export async function updateMaintenanceReminder(
   id: number,
   lastKm: number,
   intervalKm: number,
-  notes: string
+  notes: string,
+  intervalDays?: number
 ): Promise<void> {
   const db = await getDb();
-  await db.runAsync(
-    'UPDATE maintenance_reminders SET last_km = ?, interval_km = ?, notes = ? WHERE id = ?',
-    [lastKm, intervalKm, notes, id]
+  const today = new Date().toISOString().slice(0, 10);
+  if (intervalDays != null) {
+    await db.runAsync(
+      'UPDATE maintenance_reminders SET last_km = ?, interval_km = ?, notes = ?, last_date = ?, interval_days = ? WHERE id = ?',
+      [lastKm, intervalKm, notes, today, intervalDays, id]
+    );
+  } else {
+    await db.runAsync(
+      'UPDATE maintenance_reminders SET last_km = ?, interval_km = ?, notes = ?, last_date = ? WHERE id = ?',
+      [lastKm, intervalKm, notes, today, id]
+    );
+  }
+  const reminder = await db.getFirstAsync<{ veiculo_id: number | null }>(
+    'SELECT veiculo_id FROM maintenance_reminders WHERE id = ?',
+    [id]
   );
+  if (reminder?.veiculo_id) await bumpVehicleOdometer(reminder.veiculo_id, lastKm);
 }
 
 // =============================================================================
@@ -582,81 +876,101 @@ export async function upsertFixedCost(name: string, annualAmount: number, enable
 // DASHBOARD (DataContext)
 // =============================================================================
 
-export async function getDashboardData(): Promise<DashboardData> {
+export async function getDashboardData(veiculoId?: number): Promise<DashboardData> {
   const db = await getDb();
+  const vehicleId = await resolveVehicleId(veiculoId);
 
   const settingsResult = await db.getAllAsync<SettingsRow>('SELECT key, value FROM settings');
   const settingsMap = settingsResult.reduce<SettingsMap>((acc, curr) => ({ ...acc, [curr.key]: curr.value }), {});
+  const vehicle = vehicleId != null ? await getVehicleById(vehicleId) : null;
 
-  const turnoResult = await db.getAllAsync<{ id: number }>(
-    'SELECT id FROM shifts WHERE end_time IS NULL ORDER BY id DESC LIMIT 1'
-  );
+  const turnoResult = vehicleId == null
+    ? []
+    : await db.getAllAsync<{ id: number }>(
+      'SELECT id FROM shifts WHERE end_time IS NULL AND veiculo_id = ? ORDER BY id DESC LIMIT 1',
+      [vehicleId]
+    );
   const turnoAbertoId = turnoResult.length > 0 ? turnoResult[0].id : null;
 
-  const kmResult = await db.getAllAsync<{ max_km: number }>(
-    'SELECT MAX(MAX(start_km), MAX(COALESCE(end_km, 0))) as max_km FROM shifts'
-  );
-  let kmAtual = kmResult[0]?.max_km ?? 0;
+  let kmAtual = vehicleId != null ? await computeVehicleOdometer(vehicleId) : 0;
   if (kmAtual === 0) {
-    kmAtual = parseFloat(settingsMap['km_atual'] ?? '0');
+    kmAtual = vehicle?.km_atual ?? parseFloat(settingsMap['km_atual'] ?? '0');
   }
 
-  const combResult = await db.getAllAsync<{ preco: number }>(
-    'SELECT price_per_liter as preco FROM fuel_logs ORDER BY id DESC LIMIT 1'
-  );
+  const combResult = vehicleId == null
+    ? []
+    : await db.getAllAsync<{ preco: number }>(
+      'SELECT price_per_liter as preco FROM fuel_logs WHERE veiculo_id = ? ORDER BY id DESC LIMIT 1',
+      [vehicleId]
+    );
   const precoGasolinaMedio = combResult[0]?.preco ?? 0;
 
-  const caixaResult = await db.getAllAsync<{ total: number }>(`
-    SELECT SUM(amount) as total FROM rides
-    WHERE strftime('%Y-%m', timestamp, 'localtime') = strftime('%Y-%m', 'now', 'localtime')
-  `);
+  const caixaResult = vehicleId == null
+    ? [{ total: 0 }]
+    : await db.getAllAsync<{ total: number }>(`
+    SELECT SUM(r.amount) as total FROM rides r
+    INNER JOIN shifts s ON s.id = r.shift_id
+    WHERE s.veiculo_id = ?
+      AND strftime('%Y-%m', r.timestamp, 'localtime') = strftime('%Y-%m', 'now', 'localtime')
+  `, [vehicleId]);
   const receitaBruta = caixaResult[0]?.total ?? 0;
 
-  const fuelResult = await db.getAllAsync<{ total: number }>(`
+  const fuelResult = vehicleId == null
+    ? [{ total: 0 }]
+    : await db.getAllAsync<{ total: number }>(`
     SELECT SUM(total_paid) as total FROM fuel_logs
-    WHERE strftime('%Y-%m', date, 'localtime') = strftime('%Y-%m', 'now', 'localtime')
-  `);
+    WHERE veiculo_id = ? AND strftime('%Y-%m', date, 'localtime') = strftime('%Y-%m', 'now', 'localtime')
+  `, [vehicleId]);
   const custoCombustivel = fuelResult[0]?.total ?? 0;
 
-  const despCarroRes = await db.getAllAsync<{ total: number }>(`
+  const despCarroRes = vehicleId == null
+    ? [{ total: 0 }]
+    : await db.getAllAsync<{ total: number }>(`
     SELECT SUM(amount) as total FROM expenses
-    WHERE strftime('%Y-%m', date, 'localtime') = strftime('%Y-%m', 'now', 'localtime') AND (is_personal = 0 OR is_personal IS NULL)
-  `);
+    WHERE veiculo_id = ? AND strftime('%Y-%m', date, 'localtime') = strftime('%Y-%m', 'now', 'localtime') AND (is_personal = 0 OR is_personal IS NULL)
+  `, [vehicleId]);
   const despesasCarro = despCarroRes[0]?.total ?? 0;
 
-  const despPessoalRes = await db.getAllAsync<{ total: number }>(`
+  const despPessoalRes = vehicleId == null
+    ? [{ total: 0 }]
+    : await db.getAllAsync<{ total: number }>(`
     SELECT SUM(amount) as total FROM expenses
-    WHERE strftime('%Y-%m', date, 'localtime') = strftime('%Y-%m', 'now', 'localtime') AND is_personal = 1
-  `);
+    WHERE veiculo_id = ? AND strftime('%Y-%m', date, 'localtime') = strftime('%Y-%m', 'now', 'localtime') AND is_personal = 1
+  `, [vehicleId]);
   const despesasPessoais = despPessoalRes[0]?.total ?? 0;
 
   const gastosCarroTotal = custoCombustivel + despesasCarro;
   const lucroOperacional = receitaBruta - gastosCarroTotal;
   const saldoCaixa = lucroOperacional - despesasPessoais;
 
-  const tanquesCheios = await db.getAllAsync<{ id: number; current_km: number }>(
-    'SELECT id, current_km FROM fuel_logs WHERE is_full_tank = 1 ORDER BY current_km DESC LIMIT 2'
-  );
+  const tanquesCheios = vehicleId == null
+    ? []
+    : await db.getAllAsync<{ id: number; current_km: number }>(
+      'SELECT id, current_km FROM fuel_logs WHERE is_full_tank = 1 AND veiculo_id = ? ORDER BY current_km DESC LIMIT 2',
+      [vehicleId]
+    );
   let consumoCalculado = 0;
   if (tanquesCheios.length >= 2) {
     const dist = tanquesCheios[0].current_km - tanquesCheios[1].current_km;
     const litrosRes = await db.getAllAsync<{ total: number }>(
-      'SELECT SUM(liters) as total FROM fuel_logs WHERE id > ? AND id <= ?',
-      [tanquesCheios[1].id, tanquesCheios[0].id]
+      'SELECT SUM(liters) as total FROM fuel_logs WHERE id > ? AND id <= ? AND veiculo_id = ?',
+      [tanquesCheios[1].id, tanquesCheios[0].id, vehicleId]
     );
     const litros = litrosRes[0]?.total ?? 0;
     if (litros > 0) consumoCalculado = parseFloat((dist / litros).toFixed(1));
   }
 
-  const horasResult = await db.getAllAsync<{ total: number }>(`
+  const horasResult = vehicleId == null
+    ? [{ total: 0 }]
+    : await db.getAllAsync<{ total: number }>(`
     SELECT SUM((julianday(end_time) - julianday(start_time)) * 24) as total FROM shifts
-    WHERE strftime('%Y-%m', start_time, 'localtime') = strftime('%Y-%m', 'now', 'localtime') AND end_time IS NOT NULL
-  `);
+    WHERE veiculo_id = ? AND strftime('%Y-%m', start_time, 'localtime') = strftime('%Y-%m', 'now', 'localtime') AND end_time IS NOT NULL
+  `, [vehicleId]);
   const totalH = horasResult[0]?.total ?? 0;
 
-  const horasHoje = await getWorkedHoursToday();
+  const horasHoje = await getWorkedHoursToday(vehicleId ?? undefined);
 
-  const consumoEstimado = parseFloat(settingsMap['consumo_estimado'] ?? '10.0');
+  const consumoEstimado = vehicle?.consumo_estimado ?? parseFloat(settingsMap['consumo_estimado'] ?? '10.0');
   const metaMensal = parseFloat(settingsMap['meta_mensal'] ?? '4000');
   const custoPrevisto = parseFloat(settingsMap['custo_previsto'] ?? '0.30');
   const recomendacaoMinTurnosRaw = parseInt(settingsMap['recommendation_min_turns_window'] ?? '3', 10);
@@ -690,8 +1004,11 @@ export async function getDashboardData(): Promise<DashboardData> {
     `SELECT s.start_time, s.end_time, s.start_km, s.end_km, COALESCE(SUM(r.amount), 0) as receita
      FROM shifts s
      LEFT JOIN rides r ON r.shift_id = s.id
-      WHERE s.end_time IS NOT NULL AND strftime('%Y-%m', s.start_time, 'localtime') = strftime('%Y-%m', 'now', 'localtime')
-     GROUP BY s.id`
+      WHERE s.end_time IS NOT NULL
+        AND s.veiculo_id = ?
+        AND strftime('%Y-%m', s.start_time, 'localtime') = strftime('%Y-%m', 'now', 'localtime')
+     GROUP BY s.id`,
+    [vehicleId ?? -1]
   );
 
   const periodAgg = {
@@ -749,8 +1066,10 @@ export async function getDashboardData(): Promise<DashboardData> {
      FROM shifts s
      LEFT JOIN rides r ON r.shift_id = s.id
      WHERE s.end_time IS NOT NULL
+       AND s.veiculo_id = ?
        AND datetime(s.start_time, 'localtime') >= datetime('now', 'localtime', '-30 day')
-     GROUP BY s.id`
+     GROUP BY s.id`,
+    [vehicleId ?? -1]
   );
 
   const janelaAgg = new Map<string, {
@@ -879,8 +1198,9 @@ export async function getDashboardData(): Promise<DashboardData> {
 // FINANCEIRO (mês específico)
 // =============================================================================
 
-export async function getFinancialDataByMonth(mesAlvo: string): Promise<FinancialMonthData> {
+export async function getFinancialDataByMonth(mesAlvo: string, veiculoId?: number): Promise<FinancialMonthData> {
   const db = await getDb();
+  const vehicleId = await resolveVehicleId(veiculoId);
 
   const shifts = await db.getAllAsync<ShiftSummary & { platforms: string | null }>(`
     SELECT s.id, s.start_time as date,
@@ -888,36 +1208,37 @@ export async function getFinancialDataByMonth(mesAlvo: string): Promise<Financia
     (SELECT GROUP_CONCAT(DISTINCT platform) FROM rides WHERE shift_id = s.id) as platforms,
     (s.end_km - s.start_km) || 'km • ' || (SELECT COUNT(*) FROM rides WHERE shift_id = s.id) || ' viagens' as details
     FROM shifts s
-    WHERE s.end_time IS NOT NULL AND strftime('%Y-%m', s.start_time, 'localtime') = ?
-  `, [mesAlvo]);
+    WHERE s.end_time IS NOT NULL
+      AND strftime('%Y-%m', s.start_time, 'localtime') = ?
+      AND (? IS NULL OR s.veiculo_id = ?)
+  `, [mesAlvo, vehicleId, vehicleId]);
 
   const expenses = await db.getAllAsync<ExpenseForExtract>(`
     SELECT id, date, amount, category as description, description as details, is_personal
     FROM expenses
     WHERE strftime('%Y-%m', date, 'localtime') = ?
-  `, [mesAlvo]);
+      AND (? IS NULL OR veiculo_id = ?)
+  `, [mesAlvo, vehicleId, vehicleId]);
 
   const fuelLogs = await db.getAllAsync<FuelLogSummary>(`
     SELECT id, date, total_paid as amount, 'Abastecimento' as description,
     liters || 'L • R$ ' || printf('%.2f', price_per_liter) || '/L' as details
     FROM fuel_logs
     WHERE strftime('%Y-%m', date, 'localtime') = ?
-  `, [mesAlvo]);
+      AND (? IS NULL OR veiculo_id = ?)
+  `, [mesAlvo, vehicleId, vehicleId]);
 
   const platformTotals = await db.getAllAsync<PlatformTotal>(`
-    SELECT platform, SUM(amount) as total
-    FROM rides
-    WHERE strftime('%Y-%m', timestamp, 'localtime') = ?
-    GROUP BY platform
+    SELECT r.platform, SUM(r.amount) as total
+    FROM rides r
+    INNER JOIN shifts s ON s.id = r.shift_id
+    WHERE strftime('%Y-%m', r.timestamp, 'localtime') = ?
+      AND (? IS NULL OR s.veiculo_id = ?)
+    GROUP BY r.platform
     ORDER BY total DESC
-  `, [mesAlvo]);
+  `, [mesAlvo, vehicleId, vehicleId]);
 
-  return {
-    shifts,
-    expenses,
-    fuelLogs,
-    platformTotals
-  };
+  return { shifts, expenses, fuelLogs, platformTotals };
 }
 
 // =============================================================================
@@ -925,37 +1246,43 @@ export async function getFinancialDataByMonth(mesAlvo: string): Promise<Financia
 // =============================================================================
 
 /** Receita agrupada por dia no mês (via rides.timestamp) */
-export async function getReceitaPorDia(mesAlvo: string): Promise<{ date: string; total: number }[]> {
+export async function getReceitaPorDia(mesAlvo: string, veiculoId?: number): Promise<{ date: string; total: number }[]> {
   const db = await getDb();
+  const vehicleId = await resolveVehicleId(veiculoId);
   const rows = await db.getAllAsync<{ date: string; total: number }>(
-    `SELECT date(timestamp, 'localtime') as date, SUM(amount) as total
-     FROM rides
-     WHERE strftime('%Y-%m', timestamp, 'localtime') = ?
-     GROUP BY date(timestamp, 'localtime')
+    `SELECT date(r.timestamp, 'localtime') as date, SUM(r.amount) as total
+     FROM rides r
+     INNER JOIN shifts s ON s.id = r.shift_id
+     WHERE strftime('%Y-%m', r.timestamp, 'localtime') = ?
+       AND (? IS NULL OR s.veiculo_id = ?)
+     GROUP BY date(r.timestamp, 'localtime')
      ORDER BY date`,
-    [mesAlvo]
+    [mesAlvo, vehicleId, vehicleId]
   );
   return rows;
 }
 
 /** Gastos de carro (combustível + despesas não pessoais) por dia */
-export async function getGastosCarroPorDia(mesAlvo: string): Promise<{ date: string; total: number }[]> {
+export async function getGastosCarroPorDia(mesAlvo: string, veiculoId?: number): Promise<{ date: string; total: number }[]> {
   const db = await getDb();
+  const vehicleId = await resolveVehicleId(veiculoId);
   const fuelRows = await db.getAllAsync<{ date: string; total: number }>(
     `SELECT date(date, 'localtime') as date, SUM(total_paid) as total
      FROM fuel_logs
      WHERE strftime('%Y-%m', date, 'localtime') = ?
+       AND (? IS NULL OR veiculo_id = ?)
      GROUP BY date(date, 'localtime')
      ORDER BY date`,
-    [mesAlvo]
+    [mesAlvo, vehicleId, vehicleId]
   );
   const expRows = await db.getAllAsync<{ date: string; total: number }>(
     `SELECT date(date, 'localtime') as date, SUM(amount) as total
      FROM expenses
      WHERE strftime('%Y-%m', date, 'localtime') = ? AND (is_personal = 0 OR is_personal IS NULL)
+       AND (? IS NULL OR veiculo_id = ?)
      GROUP BY date(date, 'localtime')
      ORDER BY date`,
-    [mesAlvo]
+    [mesAlvo, vehicleId, vehicleId]
   );
   const fuelMap = new Map(fuelRows.map(r => [r.date, r.total]));
   const expMap = new Map(expRows.map(r => [r.date, r.total]));
@@ -969,25 +1296,27 @@ export async function getGastosCarroPorDia(mesAlvo: string): Promise<{ date: str
 }
 
 /** Gastos pessoais por dia */
-export async function getGastosPessoaisPorDia(mesAlvo: string): Promise<{ date: string; total: number }[]> {
+export async function getGastosPessoaisPorDia(mesAlvo: string, veiculoId?: number): Promise<{ date: string; total: number }[]> {
   const db = await getDb();
+  const vehicleId = await resolveVehicleId(veiculoId);
   const rows = await db.getAllAsync<{ date: string; total: number }>(
     `SELECT date(date, 'localtime') as date, SUM(amount) as total
      FROM expenses
      WHERE strftime('%Y-%m', date, 'localtime') = ? AND is_personal = 1
+       AND (? IS NULL OR veiculo_id = ?)
      GROUP BY date(date, 'localtime')
      ORDER BY date`,
-    [mesAlvo]
+    [mesAlvo, vehicleId, vehicleId]
   );
   return rows;
 }
 
 /** Métricas consolidadas por dia para o mês */
-export async function getMetricasLucratividadePorDia(mesAlvo: string): Promise<MetricaDiaria[]> {
+export async function getMetricasLucratividadePorDia(mesAlvo: string, veiculoId?: number): Promise<MetricaDiaria[]> {
   const [receitas, gastosCarro, gastosPessoais] = await Promise.all([
-    getReceitaPorDia(mesAlvo),
-    getGastosCarroPorDia(mesAlvo),
-    getGastosPessoaisPorDia(mesAlvo)
+    getReceitaPorDia(mesAlvo, veiculoId),
+    getGastosCarroPorDia(mesAlvo, veiculoId),
+    getGastosPessoaisPorDia(mesAlvo, veiculoId)
   ]);
 
   const receitaMap = new Map(receitas.map(r => [r.date, r.total]));
@@ -1034,28 +1363,38 @@ function gerarMesesRecentes(quantidadeMeses: number): string[] {
 }
 
 /** Métricas consolidadas por mês (últimos N meses) */
-export async function getMetricasLucratividadePorMes(quantidadeMeses: number): Promise<MetricaMensal[]> {
+export async function getMetricasLucratividadePorMes(quantidadeMeses: number, veiculoId?: number): Promise<MetricaMensal[]> {
   const db = await getDb();
+  const vehicleId = await resolveVehicleId(veiculoId);
   const meses = gerarMesesRecentes(quantidadeMeses);
   const result: MetricaMensal[] = [];
 
   for (const mes of meses) {
     const [recRes, fuelRes, expCarroRes, expPessoalRes] = await Promise.all([
       db.getAllAsync<{ total: number }>(
-        `SELECT COALESCE(SUM(amount), 0) as total FROM rides WHERE strftime('%Y-%m', timestamp, 'localtime') = ?`,
-        [mes]
+        `SELECT COALESCE(SUM(r.amount), 0) as total FROM rides r
+         INNER JOIN shifts s ON s.id = r.shift_id
+         WHERE strftime('%Y-%m', r.timestamp, 'localtime') = ?
+           AND (? IS NULL OR s.veiculo_id = ?)`,
+        [mes, vehicleId, vehicleId]
       ),
       db.getAllAsync<{ total: number }>(
-        `SELECT COALESCE(SUM(total_paid), 0) as total FROM fuel_logs WHERE strftime('%Y-%m', date, 'localtime') = ?`,
-        [mes]
+        `SELECT COALESCE(SUM(total_paid), 0) as total FROM fuel_logs
+         WHERE strftime('%Y-%m', date, 'localtime') = ?
+           AND (? IS NULL OR veiculo_id = ?)`,
+        [mes, vehicleId, vehicleId]
       ),
       db.getAllAsync<{ total: number }>(
-        `SELECT COALESCE(SUM(amount), 0) as total FROM expenses WHERE strftime('%Y-%m', date, 'localtime') = ? AND (is_personal = 0 OR is_personal IS NULL)`,
-        [mes]
+        `SELECT COALESCE(SUM(amount), 0) as total FROM expenses
+         WHERE strftime('%Y-%m', date, 'localtime') = ? AND (is_personal = 0 OR is_personal IS NULL)
+           AND (? IS NULL OR veiculo_id = ?)`,
+        [mes, vehicleId, vehicleId]
       ),
       db.getAllAsync<{ total: number }>(
-        `SELECT COALESCE(SUM(amount), 0) as total FROM expenses WHERE strftime('%Y-%m', date, 'localtime') = ? AND is_personal = 1`,
-        [mes]
+        `SELECT COALESCE(SUM(amount), 0) as total FROM expenses
+         WHERE strftime('%Y-%m', date, 'localtime') = ? AND is_personal = 1
+           AND (? IS NULL OR veiculo_id = ?)`,
+        [mes, vehicleId, vehicleId]
       )
     ]);
 
@@ -1088,11 +1427,11 @@ export async function getMetricasLucratividadePorMes(quantidadeMeses: number): P
 /** Dados completos para a tela de Lucratividade */
 export async function getLucratividadeData(
   mesAlvo: string,
-  opts?: { incluirMesesAnteriores?: number }
+  opts?: { incluirMesesAnteriores?: number; veiculoId?: number }
 ): Promise<LucratividadeData> {
   const [metricasPorDia, metricasPorMes] = await Promise.all([
-    getMetricasLucratividadePorDia(mesAlvo),
-    getMetricasLucratividadePorMes(opts?.incluirMesesAnteriores ?? 6)
+    getMetricasLucratividadePorDia(mesAlvo, opts?.veiculoId),
+    getMetricasLucratividadePorMes(opts?.incluirMesesAnteriores ?? 6, opts?.veiculoId)
   ]);
 
   const receita = metricasPorDia.reduce((acc, m) => acc + m.receita, 0);
@@ -1115,8 +1454,9 @@ export async function getLucratividadeData(
 }
 
 /** Insight de melhor/pior janela (dia+periodo) baseado em R$/hora por turno */
-export async function getHeatmapInsightByMonth(mesAlvo: string): Promise<HeatmapInsight | null> {
+export async function getHeatmapInsightByMonth(mesAlvo: string, veiculoId?: number): Promise<HeatmapInsight | null> {
   const db = await getDb();
+  const vehicleId = await resolveVehicleId(veiculoId);
   const rows = await db.getAllAsync<{
     start_time: string;
     end_time: string;
@@ -1126,9 +1466,10 @@ export async function getHeatmapInsightByMonth(mesAlvo: string): Promise<Heatmap
      FROM shifts s
      LEFT JOIN rides r ON r.shift_id = s.id
      WHERE s.end_time IS NOT NULL AND strftime('%Y-%m', s.start_time, 'localtime') = ?
+       AND (? IS NULL OR s.veiculo_id = ?)
      GROUP BY s.id
      HAVING total > 0`,
-    [mesAlvo]
+    [mesAlvo, vehicleId, vehicleId]
   );
 
   if (!rows.length) return null;

@@ -1,11 +1,22 @@
 import DashboardCard from '@/components/DashboardCard';
 import { colors } from '@/constants/AppColors';
 import { useData } from '@/contexts/DataContext';
-import { getAllSettings } from '@/database/services';
+import {
+  getMaintenanceReminders,
+  MaintenanceReminder,
+} from '@/database/services';
+import { computeMaintenanceForecast } from '@/utils/maintenanceForecast';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useState } from 'react';
-import { StatusBar, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import {
+  ScrollView,
+  StatusBar,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 
 const HORAS_DIA_LIMITE = 12;
 
@@ -16,23 +27,192 @@ function formatHoursToHuman(totalHours: number): string {
   return `${h}h ${m.toString().padStart(2, '0')}m`;
 }
 
-export default function HomeScreen() {
+// ============================================================
+// Dashboard de PASSEIO (veículo particular)
+// ============================================================
+function DashboardPasseio() {
   const router = useRouter();
-  const { dados, getCustoPorKm, turnoAbertoId, atualizarDados } = useData();
-  const [nomeMotorista, setNomeMotorista] = useState<string>('');
+  const { dados, veiculoAtivo, atualizarDados } = useData();
+  const [alertasManutencao, setAlertasManutencao] = useState<MaintenanceReminder[]>([]);
 
   useFocusEffect(
     useCallback(() => {
-      getAllSettings().then((s) => setNomeMotorista(s['driver_name'] || ''));
+      void atualizarDados();
+      getMaintenanceReminders(veiculoAtivo?.id)
+        .then((reminders) => {
+          const kmAtual = dados.kmAtual || veiculoAtivo?.km_atual || 0;
+          const proximas = reminders.filter((r) => {
+            const forecast = computeMaintenanceForecast({
+              lastKm: r.last_km,
+              intervalKm: r.interval_km,
+              kmAtual,
+              lastDate: r.last_date,
+              intervalDays: r.interval_days ?? 0,
+            });
+            return (
+              (forecast.remainingKm !== null && forecast.remainingKm <= 2000) ||
+              (forecast.remainingDays !== null && forecast.remainingDays <= 30) ||
+              forecast.status !== 'ok'
+            );
+          });
+          setAlertasManutencao(proximas);
+        })
+        .catch(() => {});
+    }, [atualizarDados, dados.kmAtual, veiculoAtivo])
+  );
+
+  const custoMes = (dados.gastosCarro + dados.gastosPessoais).toFixed(2);
+
+  return (
+    <ScrollView style={stylesPasseio.container} contentContainerStyle={{ paddingBottom: 24 }}>
+      <StatusBar barStyle="light-content" />
+
+      <View style={stylesPasseio.header}>
+        <Text style={stylesPasseio.greeting}>
+          {veiculoAtivo?.car_model ?? 'Meu Veículo'}
+        </Text>
+        <Text style={stylesPasseio.sub}>Dashboard de Passeio</Text>
+      </View>
+
+      {/* Saúde do veículo */}
+      <View style={stylesPasseio.card}>
+        <View style={stylesPasseio.cardHeader}>
+          <Ionicons name="heart-outline" size={20} color={colors.primary} />
+          <Text style={stylesPasseio.cardTitle}>Saúde do Veículo</Text>
+        </View>
+        <View style={stylesPasseio.statRow}>
+          <View style={stylesPasseio.statItem}>
+            <Ionicons name="speedometer-outline" size={22} color={colors.textSecondary} />
+            <Text style={stylesPasseio.statLabel}>Odômetro</Text>
+            <Text style={stylesPasseio.statValue}>
+              {(dados.kmAtual || veiculoAtivo?.km_atual || 0).toLocaleString('pt-BR')} km
+            </Text>
+          </View>
+          <View style={stylesPasseio.statItem}>
+            <Ionicons name="flask-outline" size={22} color={colors.textSecondary} />
+            <Text style={stylesPasseio.statLabel}>Consumo</Text>
+            <Text style={stylesPasseio.statValue}>
+              {dados.consumoMedio > 0 ? dados.consumoMedio : dados.consumoEstimado} Km/L
+            </Text>
+          </View>
+        </View>
+      </View>
+
+      {/* Alertas de manutenção */}
+      {alertasManutencao.length > 0 && (
+        <View style={[stylesPasseio.card, { borderColor: colors.warning, borderWidth: 1 }]}>
+          <View style={stylesPasseio.cardHeader}>
+            <Ionicons name="warning-outline" size={20} color={colors.warning} />
+            <Text style={[stylesPasseio.cardTitle, { color: colors.warning }]}>Manutenções Próximas</Text>
+          </View>
+          {alertasManutencao.slice(0, 3).map((r) => (
+            <Text key={r.id} style={stylesPasseio.alertItem}>
+              • {r.title}
+            </Text>
+          ))}
+          <TouchableOpacity onPress={() => router.push('/manutencao')} style={stylesPasseio.linkBtn}>
+            <Text style={stylesPasseio.linkText}>Ver manutenções →</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {/* Gastos do mês */}
+      <View style={stylesPasseio.card}>
+        <View style={stylesPasseio.cardHeader}>
+          <Ionicons name="wallet-outline" size={20} color={colors.danger} />
+          <Text style={stylesPasseio.cardTitle}>Gastos do Mês</Text>
+        </View>
+        <View style={stylesPasseio.grid}>
+          <DashboardCard title="Combustível" value={dados.gastosCarro.toFixed(2)} unit="R$" alertColor={colors.warning} />
+          <DashboardCard title="Despesas" value={dados.gastosPessoais.toFixed(2)} unit="R$" alertColor={colors.danger} />
+          <DashboardCard
+            title="Total Mês"
+            value={custoMes}
+            unit="R$"
+            alertColor={dados.gastosCarro + dados.gastosPessoais > 0 ? colors.danger : colors.muted}
+          />
+          <DashboardCard title="Custo/Km" value={dados.custoPrevisto.toFixed(2)} unit="R$/km" alertColor={colors.primary} />
+        </View>
+      </View>
+
+      {/* Ações rápidas */}
+      <View style={stylesPasseio.actionsRow}>
+        <TouchableOpacity
+          style={[stylesPasseio.actionBtn, { backgroundColor: colors.warning }]}
+          onPress={() => router.push('/abastecer')}
+        >
+          <Ionicons name="color-fill" size={22} color={colors.textOnPrimary} />
+          <Text style={stylesPasseio.actionBtnText}>ABASTECER</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[stylesPasseio.actionBtn, { backgroundColor: colors.accentBlue }]}
+          onPress={() => router.push('/despesas')}
+        >
+          <Ionicons name="wallet" size={22} color={colors.text} />
+          <Text style={[stylesPasseio.actionBtnText, { color: colors.text }]}>DESPESAS</Text>
+        </TouchableOpacity>
+      </View>
+    </ScrollView>
+  );
+}
+
+const stylesPasseio = StyleSheet.create({
+  container: { flex: 1, backgroundColor: colors.background, padding: 20 },
+  header: { marginTop: 8, marginBottom: 16 },
+  greeting: { color: colors.text, fontSize: 24, fontWeight: 'bold' },
+  sub: { color: colors.textSecondary, fontSize: 14 },
+  card: {
+    backgroundColor: colors.surface,
+    borderRadius: 14,
+    padding: 16,
+    marginBottom: 14,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+  },
+  cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12 },
+  cardTitle: { color: colors.text, fontSize: 16, fontWeight: 'bold' },
+  statRow: { flexDirection: 'row', justifyContent: 'space-around' },
+  statItem: { alignItems: 'center', gap: 4 },
+  statLabel: { color: colors.muted, fontSize: 12 },
+  statValue: { color: colors.primary, fontSize: 16, fontWeight: 'bold' },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' },
+  alertItem: { color: colors.warning, fontSize: 14, marginVertical: 2 },
+  linkBtn: { marginTop: 8 },
+  linkText: { color: colors.primary, fontWeight: 'bold', fontSize: 13 },
+  actionsRow: { flexDirection: 'row', gap: 12 },
+  actionBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    padding: 16,
+    borderRadius: 12,
+    elevation: 2,
+  },
+  actionBtnText: { color: colors.textOnPrimary, fontWeight: 'bold', fontSize: 15 },
+});
+
+// ============================================================
+// Dashboard de TRABALHO (motorista de app)
+// ============================================================
+function DashboardTrabalho() {
+  const router = useRouter();
+  const { dados, getCustoPorKm, turnoAbertoId, atualizarDados } = useData();
+  const [nomeMotorista, setNomeMotorista] = useState('');
+
+  useFocusEffect(
+    useCallback(() => {
+      import('@/database/services').then(({ getAllSettings }) => {
+        getAllSettings().then((s) => setNomeMotorista(s['driver_name'] || ''));
+      });
       void atualizarDados();
     }, [atualizarDados])
   );
 
   const custoKm = getCustoPorKm ? getCustoPorKm() : '0.00';
-
   const progressoMeta = dados.metaMensal > 0 ? dados.faturamento / dados.metaMensal : 0;
   const porcentagemMeta = Math.min(100, Math.round(progressoMeta * 100));
-
   const horasHoje = Math.max(dados.horasTrabalhadasHojeDecimal || 0, 0);
   const horasHojePct = (horasHoje / HORAS_DIA_LIMITE) * 100;
   const horasHojePctClamped = Math.min(100, Math.round(horasHojePct));
@@ -50,7 +230,7 @@ export default function HomeScreen() {
 
   return (
     <View style={styles.container}>
-      <StatusBar barStyle="light-content" backgroundColor={colors.background} />
+      <StatusBar barStyle="light-content" />
 
       <View style={styles.header}>
         <View style={styles.headerRow}>
@@ -106,7 +286,6 @@ export default function HomeScreen() {
             unit="R$"
             alertColor={corLucroOp}
           />
-
           <DashboardCard
             title="Faturamento Bruto"
             value={dados.faturamento?.toFixed(2)}
@@ -119,7 +298,6 @@ export default function HomeScreen() {
             unit="R$"
             alertColor={colors.danger}
           />
-
           <DashboardCard title="Custo por Km" value={custoKm} unit="R$" alertColor={getCorCusto()} />
           <DashboardCard
             title="Consumo Medio"
@@ -175,82 +353,35 @@ export default function HomeScreen() {
   );
 }
 
+// ============================================================
+// Exportação principal
+// ============================================================
+export default function HomeScreen() {
+  const { veiculoAtivo } = useData();
+
+  if (veiculoAtivo?.car_function === 'passeio') {
+    return <DashboardPasseio />;
+  }
+  return <DashboardTrabalho />;
+}
+
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: colors.background,
-    padding: 20,
-  },
-  header: {
-    marginTop: 18,
-    marginBottom: 10,
-  },
-  headerRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  greeting: {
-    color: colors.text,
-    fontSize: 28,
-    fontWeight: 'bold',
-  },
-  subGreeting: {
-    color: colors.textSecondary,
-    fontSize: 16,
-  },
-  goalContainer: {
-    marginTop: 10,
-  },
-  goalRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginBottom: 5,
-  },
-  goalRowHours: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginTop: 10,
-  },
-  goalText: {
-    color: colors.textSecondary,
-    fontSize: 12,
-    fontWeight: 'bold',
-  },
-  hoursSuggestion: {
-    color: colors.textSecondary,
-    fontSize: 11,
-    marginTop: 2,
-  },
-  progressBarBackground: {
-    height: 8,
-    backgroundColor: colors.inputBackground,
-    borderRadius: 4,
-    marginTop: 5,
-  },
-  progressBarFill: {
-    height: 8,
-    backgroundColor: colors.primary,
-    borderRadius: 4,
-  },
-  mainContent: {
-    flex: 1,
-    justifyContent: 'center',
-  },
-  grid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'space-between',
-  },
-  actionsContainer: {
-    marginTop: 8,
-    marginBottom: 8,
-    gap: 15,
-  },
-  actionsRow: {
-    flexDirection: 'row',
-    gap: 15,
-  },
+  container: { flex: 1, backgroundColor: colors.background, padding: 20 },
+  header: { marginTop: 18, marginBottom: 10 },
+  headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  greeting: { color: colors.text, fontSize: 28, fontWeight: 'bold' },
+  subGreeting: { color: colors.textSecondary, fontSize: 16 },
+  goalContainer: { marginTop: 10 },
+  goalRow: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 5 },
+  goalRowHours: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 10 },
+  goalText: { color: colors.textSecondary, fontSize: 12, fontWeight: 'bold' },
+  hoursSuggestion: { color: colors.textSecondary, fontSize: 11, marginTop: 2 },
+  progressBarBackground: { height: 8, backgroundColor: colors.inputBackground, borderRadius: 4, marginTop: 5 },
+  progressBarFill: { height: 8, backgroundColor: colors.primary, borderRadius: 4 },
+  mainContent: { flex: 1, justifyContent: 'center' },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' },
+  actionsContainer: { marginTop: 8, marginBottom: 8, gap: 15 },
+  actionsRow: { flexDirection: 'row', gap: 15 },
   actionButton: {
     flexDirection: 'row',
     justifyContent: 'center',
@@ -259,32 +390,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     elevation: 5,
   },
-  actionPrimary: {
-    backgroundColor: colors.primary,
-  },
-  actionDanger: {
-    backgroundColor: colors.danger,
-  },
-  actionIcon: {
-    marginRight: 10,
-  },
-  actionIconSmall: {
-    marginRight: 8,
-  },
-  secondaryButton: {
-    flex: 1,
-    padding: 15,
-  },
-  actionButtonText: {
-    color: colors.textOnPrimary,
-    fontSize: 18,
-    fontWeight: 'bold',
-    textTransform: 'uppercase',
-  },
-  actionButtonTextSmall: {
-    fontSize: 16,
-  },
-  actionButtonTextLight: {
-    color: colors.text,
-  },
+  actionPrimary: { backgroundColor: colors.primary },
+  actionDanger: { backgroundColor: colors.danger },
+  actionIcon: { marginRight: 10 },
+  actionIconSmall: { marginRight: 8 },
+  secondaryButton: { flex: 1, padding: 15 },
+  actionButtonText: { color: colors.textOnPrimary, fontSize: 18, fontWeight: 'bold', textTransform: 'uppercase' },
+  actionButtonTextSmall: { fontSize: 16 },
+  actionButtonTextLight: { color: colors.text },
 });

@@ -1,3 +1,4 @@
+import VehicleSelector from '@/components/VehicleSelector';
 import { colors } from '@/constants/AppColors';
 import { Ionicons } from '@expo/vector-icons';
 import { Drawer } from 'expo-router/drawer';
@@ -11,9 +12,10 @@ export default function DrawerLayout() {
           headerStyle: { backgroundColor: colors.surface },
           headerTintColor: colors.text,
           drawerStyle: { backgroundColor: colors.background },
-          drawerActiveTintColor: colors.primary, // Cor do item selecionado (Verde)
+          drawerActiveTintColor: colors.primary,
           drawerInactiveTintColor: colors.mutedLight,
           headerTitleStyle: { fontWeight: 'bold' },
+          headerRight: () => <VehicleSelector />,
         }}
       >
         <Drawer.Screen
@@ -22,7 +24,7 @@ export default function DrawerLayout() {
             drawerLabel: 'Visão Geral',
             headerTitle: 'Painel de Controle',
             drawerIcon: ({ color, size }) => (
-              <Ionicons name="speedometer-outline" size={size} color={color} />
+              <Ionicons name="speedometer-outline" size={size} color={String(color)} />
             ),
           }}
         />
@@ -33,7 +35,7 @@ export default function DrawerLayout() {
             drawerLabel: 'Financeiro',
             headerTitle: 'Controle Financeiro',
             drawerIcon: ({ color, size }) => (
-              <Ionicons name="cash-outline" size={size} color={color} />
+              <Ionicons name="cash-outline" size={size} color={String(color)} />
             ),
           }}
         />
@@ -44,7 +46,7 @@ export default function DrawerLayout() {
             drawerLabel: 'Lucratividade',
             headerTitle: 'Lucratividade',
             drawerIcon: ({ color, size }) => (
-              <Ionicons name="trending-up-outline" size={size} color={color} />
+              <Ionicons name="trending-up-outline" size={size} color={String(color)} />
             ),
           }}
         />
@@ -55,7 +57,7 @@ export default function DrawerLayout() {
             drawerLabel: 'Tendencias',
             headerTitle: 'Tendencias e Insights',
             drawerIcon: ({ color, size }) => (
-              <Ionicons name="analytics-outline" size={size} color={color} />
+              <Ionicons name="analytics-outline" size={size} color={String(color)} />
             ),
           }}
         />
@@ -63,10 +65,10 @@ export default function DrawerLayout() {
         <Drawer.Screen
           name="veiculo"
           options={{
-            drawerLabel: 'Meu Veículo',
-            headerTitle: 'Dados do Carro',
+            drawerLabel: 'Minha Garagem',
+            headerTitle: 'Minha Garagem',
             drawerIcon: ({ color, size }) => (
-              <Ionicons name="car-sport-outline" size={size} color={color} />
+              <Ionicons name="car-sport-outline" size={size} color={String(color)} />
             ),
           }}
         />
@@ -77,7 +79,7 @@ export default function DrawerLayout() {
             drawerLabel: 'Manutenção',
             headerTitle: 'Histórico de Oficina',
             drawerIcon: ({ color, size }) => (
-              <Ionicons name="construct-outline" size={size} color={color} />
+              <Ionicons name="construct-outline" size={size} color={String(color)} />
             ),
           }}
         />
@@ -87,7 +89,18 @@ export default function DrawerLayout() {
             drawerLabel: 'Despesas',
             headerTitle: 'Minhas Despesas',
             drawerIcon: ({ color, size }) => (
-              <Ionicons name="wallet-outline" size={size} color={color} />
+              <Ionicons name="wallet-outline" size={size} color={String(color)} />
+            ),
+          }}
+        />
+
+        <Drawer.Screen
+          name="configuracoes"
+          options={{
+            drawerLabel: 'Configurações',
+            headerTitle: 'Configurações',
+            drawerIcon: ({ color, size }) => (
+              <Ionicons name="settings-outline" size={size} color={String(color)} />
             ),
           }}
         />

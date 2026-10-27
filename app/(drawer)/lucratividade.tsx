@@ -1,6 +1,7 @@
 import DashboardCard from '@/components/DashboardCard';
 import MonthSelector from '@/components/MonthSelector';
 import { colors } from '@/constants/AppColors';
+import { useData } from '@/contexts/DataContext';
 import {
     getHeatmapInsightByMonth,
     getLucratividadeData,
@@ -25,6 +26,7 @@ import { BarChart, LineChart } from 'react-native-gifted-charts';
 const CHART_WIDTH = Math.min(Dimensions.get('window').width - 80, 320);
 
 export default function LucratividadeScreen() {
+  const { veiculoAtivo } = useData();
   const [loading, setLoading] = useState(true);
   const [dataFiltro, setDataFiltro] = useState(new Date());
   const [resumo, setResumo] = useState({
@@ -54,8 +56,9 @@ export default function LucratividadeScreen() {
       const mesAlvo = getMesSQL(dataFiltro);
       const dados = await getLucratividadeData(mesAlvo, {
         incluirMesesAnteriores: 6,
+        veiculoId: veiculoAtivo?.id,
       });
-      const insight = await getHeatmapInsightByMonth(mesAlvo);
+      const insight = await getHeatmapInsightByMonth(mesAlvo, veiculoAtivo?.id);
       setResumo(dados.resumoMes);
       setMetricasPorDia(dados.metricasPorDia);
       setMetricasPorMes(dados.metricasPorMes);
@@ -65,7 +68,7 @@ export default function LucratividadeScreen() {
     } finally {
       setLoading(false);
     }
-  }, [dataFiltro]);
+  }, [dataFiltro, veiculoAtivo?.id]);
 
   useFocusEffect(
     useCallback(() => {

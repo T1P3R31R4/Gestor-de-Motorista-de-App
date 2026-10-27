@@ -1,6 +1,7 @@
 import MonthSelector from '@/components/MonthSelector';
 import TransactionCard from '@/components/TransactionCard';
 import { colors } from '@/constants/AppColors';
+import { useData } from '@/contexts/DataContext';
 import {
     getFinancialDataByMonth,
     getMesSQL
@@ -27,6 +28,7 @@ interface Abastecimento { type: 'COMBUSTIVEL'; id: number; date: string; amount:
 type Transacao = Turno | Despesa | Abastecimento;
 
 export default function FinanceiroScreen() {
+  const { veiculoAtivo } = useData();
   const [abaAtiva, setAbaAtiva] = useState<'extrato' | 'relatorios'>('extrato');
   const [transacoes, setTransacoes] = useState<Transacao[]>([]);
   const [loading, setLoading] = useState(true);
@@ -52,7 +54,7 @@ export default function FinanceiroScreen() {
       setLoading(true);
       const mesAlvo = getMesSQL(dataFiltro);
 
-      const { shifts, expenses, fuelLogs, platformTotals } = await getFinancialDataByMonth(mesAlvo);
+      const { shifts, expenses, fuelLogs, platformTotals } = await getFinancialDataByMonth(mesAlvo, veiculoAtivo?.id);
 
       const listaUnificada: Transacao[] = [
         ...shifts.map(s => ({ type: 'RECEITA' as const, ...s, description: s.platforms || 'Vários Apps', amount: s.amount || 0 })),
@@ -112,7 +114,7 @@ export default function FinanceiroScreen() {
     } finally {
       setLoading(false);
     }
-  }, [dataFiltro]);
+  }, [dataFiltro, veiculoAtivo?.id]);
 
   useFocusEffect(useCallback(() => { carregarDados(); }, [carregarDados]));
 

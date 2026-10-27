@@ -315,6 +315,19 @@ export default function ConfiguracoesScreen() {
         />
       </View>
 
+            {/* Atalho Garagem */}
+      <TouchableOpacity
+        style={[styles.card, { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }]}
+        onPress={() => router.push('/veiculo')}
+        activeOpacity={0.7}
+      >
+        <View style={styles.cardHeader}>
+          <Ionicons name="car-sport-outline" size={24} color={colors.primary} />
+          <Text style={styles.cardTitle}>Gerenciar Garagem</Text>
+        </View>
+        <Ionicons name="chevron-forward" size={20} color={colors.textSecondary} />
+      </TouchableOpacity>
+
       <TouchableOpacity style={styles.saveButton} onPress={handleSalvar}>
         <Text style={styles.saveButtonText}>SALVAR ALTERAÇÕES</Text>
       </TouchableOpacity>
