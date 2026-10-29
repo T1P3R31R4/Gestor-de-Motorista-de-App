@@ -1,3 +1,4 @@
+import { PLATAFORMAS_TRABALHO } from '@/constants/workPlatforms';
 import { colors } from '@/constants/AppColors';
 import {
   getMaintenanceReminders,
@@ -40,29 +41,6 @@ const COMBUSTIVEIS: FipeItem[] = [
   { codigo: 'hibrido', nome: 'Híbrido' },
 ];
 
-// Base de conhecimento estruturada para a Inteligência Artificial depois
-const PLATAFORMAS_TRABALHO = [
-  {
-    categoria: 'Transporte de Passageiros',
-    itens: ['Uber', '99', 'inDrive', 'Garupa', 'Lady Driver', 'BláBláCar']
-  },
-  {
-    categoria: 'Entregas Rápidas (Comida/Mercado)',
-    itens: ['iFood', 'Zé Delivery', 'Rappi', 'Aiqfome']
-  },
-  {
-    categoria: 'E-commerce e Pacotes',
-    itens: ['Mercado Envios Extra', 'Shopee (SPX)', 'Amazon (Diálogo)', 'Loggi', 'Lalamove', 'ASAP Log', 'Eu Entrego', 'Borzo']
-  },
-  {
-    categoria: 'Cargas e Fretes Pesados',
-    itens: ['Fretebras', 'Truckpad', 'Sontra Cargo']
-  },
-  {
-    categoria: 'Independentes',
-    itens: ['Particulares (Lanches/Farmácia)', 'Fretes e Mudanças', 'Outro App']
-  }
-];
 
 export default function OnboardingScreen({ onComplete }: OnboardingProps) {
   const [stepIndex, setStepIndex] = useState(0);

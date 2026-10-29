@@ -1,8 +1,10 @@
-export const BACKUP_VERSION = 4;
+export const BACKUP_VERSION = 6;
+export const SUPPORTED_BACKUP_VERSIONS = [4, 5, 6];
 
 export const TABLE_NAMES = [
   'db_version',
   'settings',
+  'vehicles',
   'shifts',
   'rides',
   'fuel_logs',
@@ -11,9 +13,12 @@ export const TABLE_NAMES = [
   'fixed_costs',
 ] as const;
 
-const REQUIRED_COLUMNS: Record<string, string[]> = {
+export type TableName = (typeof TABLE_NAMES)[number];
+
+const REQUIRED_COLUMNS: Record<TableName, string[]> = {
   db_version: ['id', 'version'],
   settings: ['key', 'value'],
+  vehicles: ['id', 'vehicle_type', 'car_function', 'km_atual'],
   shifts: ['id', 'start_time', 'start_km'],
   rides: ['id', 'shift_id', 'platform', 'amount', 'timestamp'],
   fuel_logs: ['id', 'date', 'current_km', 'liters', 'total_paid', 'price_per_liter'],
@@ -47,15 +52,20 @@ export function validateBackupOrThrow(parsed: unknown): DatabaseBackup {
     throw new Error('Backup invalido: campo version ausente ou invalido.');
   }
 
-  if (version !== BACKUP_VERSION) {
+  if (!SUPPORTED_BACKUP_VERSIONS.includes(version)) {
     throw new Error(
-      `Backup incompatível: versão ${version}. Esta versão do app aceita apenas backups v${BACKUP_VERSION}.`
+      `Backup incompatível: versão ${version}. Esta versão do app aceita backups das versões ${SUPPORTED_BACKUP_VERSIONS.join(', ')}.`
     );
   }
 
   const tables = parsed.tables;
   if (!isRecord(tables)) {
     throw new Error('Backup invalido: estrutura de tabelas ausente.');
+  }
+
+  // Compatibilidade com backups de versão anterior (ex: v4 ou v5) que não tinham a tabela vehicles
+  if (version < 6 && !Array.isArray(tables.vehicles)) {
+    tables.vehicles = [];
   }
 
   const normalizedTables: Record<string, unknown[]> = {};

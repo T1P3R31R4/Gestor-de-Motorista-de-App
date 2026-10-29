@@ -1,10 +1,14 @@
 import VehicleSelector from '@/components/VehicleSelector';
 import { colors } from '@/constants/AppColors';
+import { useData } from '@/contexts/DataContext';
 import { Ionicons } from '@expo/vector-icons';
 import { Drawer } from 'expo-router/drawer';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 export default function DrawerLayout() {
+  const { veiculoAtivo } = useData();
+  const isTrabalho = veiculoAtivo?.car_function === 'trabalho';
+
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <Drawer
@@ -45,6 +49,7 @@ export default function DrawerLayout() {
           options={{
             drawerLabel: 'Lucratividade',
             headerTitle: 'Lucratividade',
+            drawerItemStyle: isTrabalho ? undefined : { display: 'none' },
             drawerIcon: ({ color, size }) => (
               <Ionicons name="trending-up-outline" size={size} color={String(color)} />
             ),
@@ -56,6 +61,7 @@ export default function DrawerLayout() {
           options={{
             drawerLabel: 'Tendencias',
             headerTitle: 'Tendencias e Insights',
+            drawerItemStyle: isTrabalho ? undefined : { display: 'none' },
             drawerIcon: ({ color, size }) => (
               <Ionicons name="analytics-outline" size={size} color={String(color)} />
             ),

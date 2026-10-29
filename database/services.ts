@@ -1595,11 +1595,11 @@ export async function exportDatabaseBackup(): Promise<string> {
   const backup: DatabaseBackup = {
     exportedAt: new Date().toISOString(),
     version: BACKUP_VERSION,
-    tables
+    tables,
   };
 
   const json = JSON.stringify(backup, null, 2);
-  const fileName = `uberlucrativo-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  const fileName = `gestormotorista-backup-${new Date().toISOString().slice(0, 10)}.json`;
   const FileSystem = await import('expo-file-system/legacy');
   const Sharing = await import('expo-sharing');
 
@@ -1614,7 +1614,7 @@ export async function exportDatabaseBackup(): Promise<string> {
 
   await Sharing.shareAsync(filePath, {
     mimeType: 'application/json',
-    dialogTitle: 'Exportar backup - Uber Lucrativo'
+    dialogTitle: 'Exportar backup - Gestor Motorista',
   });
 
   await saveSetting('backup_last_exported_at', backup.exportedAt);
@@ -1638,14 +1638,42 @@ export async function importDatabaseBackup(backupJson: string): Promise<void> {
   }
 
   const db = await getDb();
+
+  // Ordem reversa para evitar quebra de foreign keys ao deletar
+  const DELETE_ORDER = [
+    'rides',
+    'shifts',
+    'fuel_logs',
+    'expenses',
+    'maintenance_reminders',
+    'fixed_costs',
+    'vehicles',
+    'settings',
+    'db_version',
+  ];
+
+  // Ordem sequencial garantida de dependência ao inserir
+  const INSERT_ORDER = [
+    'db_version',
+    'settings',
+    'vehicles',
+    'shifts',
+    'rides',
+    'fuel_logs',
+    'expenses',
+    'maintenance_reminders',
+    'fixed_costs',
+  ];
+
+  await db.execAsync('PRAGMA foreign_keys = OFF;');
   await db.execAsync('BEGIN TRANSACTION;');
 
   try {
-    for (const table of TABLE_NAMES) {
+    for (const table of DELETE_ORDER) {
       await db.execAsync(`DELETE FROM ${table};`);
     }
 
-    for (const table of TABLE_NAMES) {
+    for (const table of INSERT_ORDER) {
       const rows = (parsed.tables[table] ?? []) as Array<Record<string, unknown>>;
       for (const row of rows) {
         const keys = Object.keys(row);
@@ -1661,9 +1689,62 @@ export async function importDatabaseBackup(backupJson: string): Promise<void> {
       }
     }
 
-    await db.runAsync(
-      "INSERT OR REPLACE INTO settings (key, value) VALUES ('onboarding_completed', '1')"
-    );
+    // Se o backup veio sem veículos (v4 ou v5 legado), sintetiza o veículo baseado nos settings restaurados
+    const vehicleCount = await db.getFirstAsync<{ n: number }>('SELECT COUNT(*) as n FROM vehicles;');
+    if ((vehicleCount?.n ?? 0) === 0) {
+      const settings = await db.getAllAsync<{ key: string; value: string }>('SELECT key, value FROM settings');
+      const map = settings.reduce<Record<string, string>>((acc, row) => ({ ...acc, [row.key]: row.value }), {});
+      const result = await db.runAsync(
+        `INSERT INTO vehicles (
+          vehicle_type, car_function, car_fuel, car_model, car_plate, car_year,
+          km_atual, consumo_estimado, work_platforms, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          map.vehicle_type || 'carros',
+          map.car_function || 'trabalho',
+          map.car_fuel || 'Flex (Gasolina/Álcool)',
+          map.car_model || 'Veículo Principal',
+          map.car_plate || null,
+          map.car_year || null,
+          parseInt(map.km_atual ?? '0', 10) || 0,
+          parseFloat(map.consumo_estimado ?? '10') || 10,
+          map.work_platforms || null,
+          new Date().toISOString(),
+        ]
+      );
+      const vehicleId = result.lastInsertRowId;
+      await db.runAsync(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('active_vehicle_id', ?)",
+        [String(vehicleId)]
+      );
+      await db.runAsync('UPDATE shifts SET veiculo_id = ? WHERE veiculo_id IS NULL', [vehicleId]);
+      await db.runAsync('UPDATE fuel_logs SET veiculo_id = ? WHERE veiculo_id IS NULL', [vehicleId]);
+      await db.runAsync('UPDATE expenses SET veiculo_id = ? WHERE veiculo_id IS NULL', [vehicleId]);
+      await db.runAsync('UPDATE maintenance_reminders SET veiculo_id = ? WHERE veiculo_id IS NULL', [vehicleId]);
+    } else {
+      // Garante que active_vehicle_id aponta para um veículo válido existente
+      const activeSetting = await db.getFirstAsync<{ value: string }>(
+        "SELECT value FROM settings WHERE key = 'active_vehicle_id'"
+      );
+      const activeId = activeSetting ? parseInt(activeSetting.value, 10) : null;
+      const valid = activeId
+        ? await db.getFirstAsync<{ id: number }>('SELECT id FROM vehicles WHERE id = ?', [activeId])
+        : null;
+
+      if (!valid) {
+        const first = await db.getFirstAsync<{ id: number }>('SELECT id FROM vehicles ORDER BY id ASC LIMIT 1');
+        if (first) {
+          await db.runAsync(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('active_vehicle_id', ?)",
+            [String(first.id)]
+          );
+        }
+      }
+    }
+
+    // Garante flags essenciais
+    await db.runAsync("INSERT OR REPLACE INTO db_version (id, version) VALUES (1, 6)");
+    await db.runAsync("INSERT OR REPLACE INTO settings (key, value) VALUES ('onboarding_completed', '1')");
     await db.runAsync(
       "INSERT OR REPLACE INTO settings (key, value) VALUES ('backup_last_exported_at', ?)",
       [parsed.exportedAt ?? new Date().toISOString()]
@@ -1673,5 +1754,7 @@ export async function importDatabaseBackup(backupJson: string): Promise<void> {
   } catch (error) {
     await db.execAsync('ROLLBACK;');
     throw error;
+  } finally {
+    await db.execAsync('PRAGMA foreign_keys = ON;');
   }
 }

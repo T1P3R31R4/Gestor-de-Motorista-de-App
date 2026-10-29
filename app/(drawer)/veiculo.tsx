@@ -1,15 +1,18 @@
+import { SelectionModal, type FipeItem } from '@/components/selectionModal';
 import { colors } from '@/constants/AppColors';
+import { PLATAFORMAS_TRABALHO } from '@/constants/workPlatforms';
 import { useData } from '@/contexts/DataContext';
 import {
   createVehicle,
   updateVehicle,
   VehicleRow,
 } from '@/database/services';
-import { maskMileage, unmaskNumeric } from '@/utils/masks';
+import { logger } from '@/utils/logger';
+import { maskMileage, maskPlate, unmaskNumeric } from '@/utils/masks';
 import { parseMoney } from '@/utils/parseMoney';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from 'expo-router';
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
@@ -24,14 +27,14 @@ import {
   View,
 } from 'react-native';
 
-const COMBUSTIVEIS = [
-  'Flex (Gasolina/Álcool)',
-  'Gasolina',
-  'Álcool (Etanol)',
-  'Diesel',
-  'GNV (Gás Natural)',
-  'Elétrico',
-  'Híbrido',
+const COMBUSTIVEIS: FipeItem[] = [
+  { codigo: 'flex', nome: 'Flex (Gasolina/Álcool)' },
+  { codigo: 'gasolina', nome: 'Gasolina' },
+  { codigo: 'alcool', nome: 'Álcool (Etanol)' },
+  { codigo: 'diesel', nome: 'Diesel' },
+  { codigo: 'gnv', nome: 'GNV (Gás Natural)' },
+  { codigo: 'eletrico', nome: 'Elétrico' },
+  { codigo: 'hibrido', nome: 'Híbrido' },
 ];
 
 const VEHICLE_ICONS: Record<string, React.ComponentProps<typeof Ionicons>['name']> = {
@@ -52,6 +55,7 @@ interface FormState {
   carFuel: string;
   kmAtual: string;
   consumoEstimado: string;
+  workPlatforms: string[];
 }
 
 const FORM_INICIAL: FormState = {
@@ -60,22 +64,22 @@ const FORM_INICIAL: FormState = {
   carModel: '',
   carPlate: '',
   carYear: '',
-  carFuel: '',
+  carFuel: 'Flex (Gasolina/Álcool)',
   kmAtual: '',
   consumoEstimado: '10',
+  workPlatforms: ['Uber', '99'],
 };
 
-function vehicleToForm(v: VehicleRow): FormState {
-  return {
-    vehicleType: (v.vehicle_type as TipoVeiculo) ?? 'carros',
-    carFunction: (v.car_function as FuncaoVeiculo) ?? 'trabalho',
-    carModel: v.car_model ?? '',
-    carPlate: v.car_plate ?? '',
-    carYear: v.car_year ?? '',
-    carFuel: v.car_fuel ?? '',
-    kmAtual: v.km_atual > 0 ? String(v.km_atual) : '',
-    consumoEstimado: v.consumo_estimado ? String(v.consumo_estimado) : '10',
-  };
+function parsePlatforms(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) return parsed.map(String);
+  } catch {
+    // Caso tenha sido salvo como string separada por vírgula
+    return raw.split(',').map((s) => s.trim()).filter(Boolean);
+  }
+  return [];
 }
 
 export default function GaragemScreen() {
@@ -85,7 +89,16 @@ export default function GaragemScreen() {
   const [editingVehicle, setEditingVehicle] = useState<VehicleRow | null>(null);
   const [form, setForm] = useState<FormState>(FORM_INICIAL);
   const [saving, setSaving] = useState(false);
-  const [showFuelPicker, setShowFuelPicker] = useState(false);
+
+  // FIPE API State
+  const [marcas, setMarcas] = useState<FipeItem[]>([]);
+  const [modelosDaMarca, setModelosDaMarca] = useState<FipeItem[]>([]);
+  const [marcaSelecionada, setMarcaSelecionada] = useState<FipeItem | null>(null);
+  const [modeloSelecionado, setModeloSelecionado] = useState<FipeItem | null>(null);
+  const [showModalMarcas, setShowModalMarcas] = useState(false);
+  const [showModalModelos, setShowModalModelos] = useState(false);
+  const [showModalCombustivel, setShowModalCombustivel] = useState(false);
+  const [modoManualVeiculo, setModoManualVeiculo] = useState(false);
 
   useFocusEffect(
     useCallback(() => {
@@ -93,29 +106,142 @@ export default function GaragemScreen() {
     }, [atualizarDados])
   );
 
+  // Carrega lista de marcas FIPE conforme o tipo de veículo
+  useEffect(() => {
+    if (!modalVisible) return;
+    if (modoManualVeiculo) return;
+
+    let cancelled = false;
+    fetch(`https://parallelum.com.br/fipe/api/v1/${form.vehicleType}/marcas`)
+      .then((res) => res.json())
+      .then((data) => {
+        if (!cancelled && Array.isArray(data)) {
+          setMarcas(data);
+        }
+      })
+      .catch((err) => {
+        logger.error({ context: 'Garagem.FIPE.Marcas', message: 'Erro ao buscar marcas', error: err });
+        if (!cancelled) setModoManualVeiculo(true);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [modalVisible, form.vehicleType, modoManualVeiculo]);
+
+  // Carrega modelos quando uma marca é selecionada
+  useEffect(() => {
+    if (!marcaSelecionada) {
+      setModelosDaMarca([]);
+      return;
+    }
+    let cancelled = false;
+    setModelosDaMarca([]);
+    setModeloSelecionado(null);
+
+    fetch(`https://parallelum.com.br/fipe/api/v1/${form.vehicleType}/marcas/${marcaSelecionada.codigo}/modelos`)
+      .then((res) => res.json())
+      .then((data) => {
+        if (!cancelled && data && Array.isArray(data.modelos)) {
+          setModelosDaMarca(data.modelos);
+        }
+      })
+      .catch((err) => {
+        logger.error({ context: 'Garagem.FIPE.Modelos', message: 'Erro ao buscar modelos', error: err });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [marcaSelecionada, form.vehicleType]);
+
   const abrirModalNovo = () => {
     setEditingVehicle(null);
     setForm(FORM_INICIAL);
+    setMarcaSelecionada(null);
+    setModeloSelecionado(null);
+    setModoManualVeiculo(false);
     setModalVisible(true);
   };
 
   const abrirModalEditar = (v: VehicleRow) => {
     setEditingVehicle(v);
-    setForm(vehicleToForm(v));
+    const plats = parsePlatforms(v.work_platforms);
+    setForm({
+      vehicleType: (v.vehicle_type as TipoVeiculo) ?? 'carros',
+      carFunction: (v.car_function as FuncaoVeiculo) ?? 'trabalho',
+      carModel: v.car_model ?? '',
+      carPlate: v.car_plate ? maskPlate(v.car_plate) : '',
+      carYear: v.car_year ?? '',
+      carFuel: v.car_fuel ?? 'Flex (Gasolina/Álcool)',
+      kmAtual: v.km_atual > 0 ? maskMileage(String(v.km_atual)) : '',
+      consumoEstimado: v.consumo_estimado ? String(v.consumo_estimado) : '10',
+      workPlatforms: plats.length > 0 ? plats : ['Uber', '99'],
+    });
+    // Ao editar, mantém o modelo existente no modo manual com opção de alternar para catálogo
+    setModoManualVeiculo(true);
+    setMarcaSelecionada(null);
+    setModeloSelecionado(null);
     setModalVisible(true);
   };
 
+  const mudarTipoVeiculo = (tipo: TipoVeiculo) => {
+    setForm((prev) => ({ ...prev, vehicleType: tipo }));
+    setMarcaSelecionada(null);
+    setModeloSelecionado(null);
+    setMarcas([]);
+    setModelosDaMarca([]);
+  };
+
+  const togglePlataforma = (plat: string) => {
+    setForm((prev) => {
+      const exists = prev.workPlatforms.includes(plat);
+      return {
+        ...prev,
+        workPlatforms: exists
+          ? prev.workPlatforms.filter((p) => p !== plat)
+          : [...prev.workPlatforms, plat],
+      };
+    });
+  };
+
   const handleSalvar = async () => {
-    if (!form.carModel.trim()) {
-      Alert.alert('Atenção', 'Informe o modelo do veículo.');
+    const modeloFinal = modoManualVeiculo
+      ? form.carModel.trim()
+      : [marcaSelecionada?.nome, modeloSelecionado?.nome].filter(Boolean).join(' ');
+
+    if (!modeloFinal) {
+      Alert.alert('Atenção', 'Selecione a marca e o modelo do veículo ou informe-o manualmente.');
       return;
     }
+
+    if (form.carPlate.trim().length > 0) {
+      const placaValida = /^[A-Z]{3}-\d[0-9A-Z]\d{2}$/.test(form.carPlate.trim());
+      if (!placaValida) {
+        Alert.alert(
+          'Placa Inválida',
+          'A placa informada está fora do padrão (AAA-0000 ou Mercosul AAA-0A00).'
+        );
+        return;
+      }
+    }
+
     if (!form.carFuel) {
       Alert.alert('Atenção', 'Selecione o combustível.');
       return;
     }
-    const kmNum = parseInt(unmaskNumeric(form.kmAtual).toString(), 10) || 0;
+
+    if (form.carFunction === 'trabalho' && form.workPlatforms.length === 0) {
+      Alert.alert(
+        'Plataformas de Trabalho',
+        'Selecione ao menos uma plataforma de trabalho (ex: Uber, 99, Shopee SPX ou Particulares).'
+      );
+      return;
+    }
+
+    const kmNum = unmaskNumeric(form.kmAtual);
     const consumoNum = parseMoney(form.consumoEstimado, 10);
+    const platformsJson = form.carFunction === 'trabalho' ? JSON.stringify(form.workPlatforms) : null;
 
     setSaving(true);
     try {
@@ -123,23 +249,25 @@ export default function GaragemScreen() {
         await updateVehicle(editingVehicle.id, {
           vehicle_type: form.vehicleType,
           car_function: form.carFunction,
-          car_model: form.carModel,
+          car_model: modeloFinal,
           car_plate: form.carPlate || undefined,
           car_year: form.carYear || undefined,
           car_fuel: form.carFuel,
           km_atual: kmNum,
           consumo_estimado: consumoNum,
+          work_platforms: platformsJson,
         });
       } else {
         await createVehicle({
           vehicleType: form.vehicleType,
           carFunction: form.carFunction,
-          carModel: form.carModel,
+          carModel: modeloFinal,
           carPlate: form.carPlate || undefined,
           carYear: form.carYear || undefined,
           carFuel: form.carFuel,
           kmAtual: kmNum,
           consumoEstimado: consumoNum,
+          workPlatforms: platformsJson || undefined,
           seedUnknownHistory: true,
         });
       }
@@ -147,6 +275,7 @@ export default function GaragemScreen() {
       setModalVisible(false);
       Alert.alert('Sucesso', editingVehicle ? 'Veículo atualizado! 🚘' : 'Veículo adicionado à garagem! 🎉');
     } catch (error) {
+      logger.error({ context: 'Garagem.handleSalvar', message: 'Falha ao salvar veículo.', error });
       Alert.alert('Erro', 'Não foi possível salvar o veículo.');
     } finally {
       setSaving(false);
@@ -158,9 +287,6 @@ export default function GaragemScreen() {
     await mudarVeiculoAtivo(v.id);
   };
 
-  const setF = (key: keyof FormState) => (value: string) =>
-    setForm((prev) => ({ ...prev, [key]: value }));
-
   return (
     <View style={styles.container}>
       <View style={styles.header}>
@@ -170,7 +296,7 @@ export default function GaragemScreen() {
             {listaVeiculos.length} veículo{listaVeiculos.length !== 1 ? 's' : ''} cadastrado{listaVeiculos.length !== 1 ? 's' : ''}
           </Text>
         </View>
-        <TouchableOpacity style={styles.addButton} onPress={abrirModalNovo}>
+        <TouchableOpacity style={styles.addButton} onPress={abrirModalNovo} activeOpacity={0.8}>
           <Ionicons name="add" size={24} color={colors.textOnPrimary} />
         </TouchableOpacity>
       </View>
@@ -188,60 +314,76 @@ export default function GaragemScreen() {
           const iconName = VEHICLE_ICONS[v.vehicle_type] ?? 'car-sport';
           const label = v.car_model ?? v.car_plate ?? `Veículo #${v.id}`;
           const sub = [v.car_plate, v.car_year, v.car_fuel].filter(Boolean).join(' · ');
+          const platforms = parsePlatforms(v.work_platforms);
+
           return (
             <View key={v.id} style={[styles.card, isActive && styles.cardActive]}>
-              <View style={styles.cardLeft}>
-                <View style={[styles.iconBox, isActive && styles.iconBoxActive]}>
-                  <Ionicons name={iconName} size={28} color={isActive ? colors.textOnPrimary : colors.textSecondary} />
-                </View>
-                <View style={styles.cardInfo}>
-                  <View style={styles.cardTitleRow}>
-                    <Text style={[styles.cardName, isActive && styles.cardNameActive]} numberOfLines={1}>
-                      {label}
-                    </Text>
-                    {isActive && (
-                      <View style={styles.activeBadge}>
-                        <Text style={styles.activeBadgeText}>ATIVO</Text>
-                      </View>
-                    )}
+              <View style={styles.cardHeaderRow}>
+                <View style={styles.cardLeft}>
+                  <View style={[styles.iconBox, isActive && styles.iconBoxActive]}>
+                    <Ionicons name={iconName} size={28} color={isActive ? colors.textOnPrimary : colors.textSecondary} />
                   </View>
-                  {sub ? <Text style={styles.cardSub} numberOfLines={1}>{sub}</Text> : null}
-                  <Text style={styles.cardFuncao}>
-                    {v.car_function === 'trabalho' ? '💼 Trabalho' : '🚗 Passeio'} · {v.km_atual.toLocaleString('pt-BR')} km
-                  </Text>
+                  <View style={styles.cardInfo}>
+                    <View style={styles.cardTitleRow}>
+                      <Text style={[styles.cardName, isActive && styles.cardNameActive]} numberOfLines={1}>
+                        {label}
+                      </Text>
+                      {isActive && (
+                        <View style={styles.activeBadge}>
+                          <Text style={styles.activeBadgeText}>ATIVO</Text>
+                        </View>
+                      )}
+                    </View>
+                    {sub ? <Text style={styles.cardSub} numberOfLines={1}>{sub}</Text> : null}
+                    <Text style={styles.cardFuncao}>
+                      {v.car_function === 'trabalho' ? '💼 Trabalho' : '🚗 Passeio'} · {v.km_atual.toLocaleString('pt-BR')} km
+                    </Text>
+                  </View>
+                </View>
+                <View style={styles.cardActions}>
+                  {!isActive && (
+                    <TouchableOpacity style={styles.ativarBtn} onPress={() => handleAtivar(v)} activeOpacity={0.7}>
+                      <Text style={styles.ativarBtnText}>Ativar</Text>
+                    </TouchableOpacity>
+                  )}
+                  <TouchableOpacity style={styles.editBtn} onPress={() => abrirModalEditar(v)} activeOpacity={0.7}>
+                    <Ionicons name="pencil-outline" size={18} color={colors.textSecondary} />
+                  </TouchableOpacity>
                 </View>
               </View>
-              <View style={styles.cardActions}>
-                {!isActive && (
-                  <TouchableOpacity style={styles.ativarBtn} onPress={() => handleAtivar(v)}>
-                    <Text style={styles.ativarBtnText}>Ativar</Text>
-                  </TouchableOpacity>
-                )}
-                <TouchableOpacity style={styles.editBtn} onPress={() => abrirModalEditar(v)}>
-                  <Ionicons name="pencil-outline" size={18} color={colors.textSecondary} />
-                </TouchableOpacity>
-              </View>
+
+              {/* Badges de Plataformas se for veículo de trabalho */}
+              {v.car_function === 'trabalho' && platforms.length > 0 && (
+                <View style={styles.platformsBadgeRow}>
+                  {platforms.map((plat) => (
+                    <View key={plat} style={styles.platformBadge}>
+                      <Text style={styles.platformBadgeText}>{plat}</Text>
+                    </View>
+                  ))}
+                </View>
+              )}
             </View>
           );
         })}
       </ScrollView>
 
-      {/* Modal de edição/criação */}
+      {/* Modal de Edição / Criação de Veículo */}
       <Modal visible={modalVisible} animationType="slide" transparent onRequestClose={() => setModalVisible(false)}>
         <Pressable style={styles.backdrop} onPress={() => setModalVisible(false)}>
           <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.sheetWrapper}>
-            <Pressable style={styles.sheet}>
+            <Pressable style={styles.sheet} onPress={(e) => e.stopPropagation()}>
               <View style={styles.sheetHandle} />
               <Text style={styles.sheetTitle}>{editingVehicle ? 'Editar Veículo' : 'Novo Veículo'}</Text>
+
               <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-                {/* Tipo */}
+                {/* Tipo de Veículo */}
                 <Text style={styles.label}>Tipo de veículo</Text>
                 <View style={styles.typeRow}>
                   {(['carros', 'motos', 'caminhoes'] as TipoVeiculo[]).map((tipo) => (
                     <TouchableOpacity
                       key={tipo}
                       style={[styles.typeBtn, form.vehicleType === tipo && styles.typeBtnActive]}
-                      onPress={() => setF('vehicleType')(tipo)}
+                      onPress={() => mudarTipoVeiculo(tipo)}
                     >
                       <Text style={[styles.typeBtnText, form.vehicleType === tipo && styles.typeBtnTextActive]}>
                         {tipo === 'carros' ? 'Carro' : tipo === 'motos' ? 'Moto' : 'Caminhão'}
@@ -250,81 +392,188 @@ export default function GaragemScreen() {
                   ))}
                 </View>
 
-                {/* Função */}
-                <Text style={styles.label}>Função</Text>
+                {/* Função do Veículo */}
+                <Text style={styles.label}>Uso do veículo</Text>
                 <View style={styles.typeRow}>
                   {(['trabalho', 'passeio'] as FuncaoVeiculo[]).map((fn) => (
                     <TouchableOpacity
                       key={fn}
                       style={[styles.typeBtn, form.carFunction === fn && styles.typeBtnActive]}
-                      onPress={() => setF('carFunction')(fn)}
+                      onPress={() => setForm((prev) => ({ ...prev, carFunction: fn }))}
                     >
                       <Text style={[styles.typeBtnText, form.carFunction === fn && styles.typeBtnTextActive]}>
-                        {fn === 'trabalho' ? 'Trabalho / App' : 'Só Passeio'}
+                        {fn === 'trabalho' ? '💼 Trabalho / App' : '🚗 Só Passeio'}
                       </Text>
                     </TouchableOpacity>
                   ))}
                 </View>
 
-                <Text style={styles.label}>Modelo *</Text>
-                <TextInput
-                  style={styles.input}
-                  value={form.carModel}
-                  onChangeText={setF('carModel')}
-                  placeholder="Ex: Onix Plus 1.0 Turbo"
-                  placeholderTextColor={colors.muted}
-                />
+                {/* Plataformas de Trabalho dinâmicas quando for de trabalho */}
+                {form.carFunction === 'trabalho' && (
+                  <View style={styles.workPlatformsContainer}>
+                    <View style={styles.sectionHeaderRow}>
+                      <Ionicons name="briefcase-outline" size={18} color={colors.primary} />
+                      <Text style={styles.sectionHeaderTitle}>Plataformas de Trabalho</Text>
+                    </View>
+                    <Text style={styles.sectionHeaderSubtitle}>
+                      Selecione onde você opera com este veículo:
+                    </Text>
 
+                    {PLATAFORMAS_TRABALHO.map((cat) => (
+                      <View key={cat.categoria} style={styles.platformCategoryGroup}>
+                        <Text style={styles.platformCategoryTitle}>{cat.categoria}</Text>
+                        <View style={styles.platformChipsWrap}>
+                          {cat.itens.map((item) => {
+                            const isSelected = form.workPlatforms.includes(item);
+                            return (
+                              <TouchableOpacity
+                                key={item}
+                                style={[styles.chip, isSelected && styles.chipActive]}
+                                onPress={() => togglePlataforma(item)}
+                                activeOpacity={0.7}
+                              >
+                                {isSelected && (
+                                  <Ionicons name="checkmark-circle" size={15} color={colors.textOnPrimary} />
+                                )}
+                                <Text style={[styles.chipText, isSelected && styles.chipTextActive]}>
+                                  {item}
+                                </Text>
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </View>
+                      </View>
+                    ))}
+                  </View>
+                )}
+
+                {/* Seleção de Marca e Modelo (FIPE vs Manual) */}
+                <Text style={styles.label}>Marca e Modelo *</Text>
+                {!modoManualVeiculo ? (
+                  <View style={styles.fipeGroup}>
+                    {/* Botão Selecionar Marca */}
+                    <TouchableOpacity
+                      style={styles.selectInput}
+                      onPress={() => setShowModalMarcas(true)}
+                    >
+                      <Text style={marcaSelecionada ? styles.selectText : styles.placeholderText}>
+                        {marcaSelecionada ? marcaSelecionada.nome : 'Selecione a Marca (FIPE)'}
+                      </Text>
+                      <Ionicons name="chevron-down" size={18} color={colors.textSecondary} />
+                    </TouchableOpacity>
+
+                    {/* Botão Selecionar Modelo */}
+                    <TouchableOpacity
+                      style={[styles.selectInput, !marcaSelecionada && { opacity: 0.6 }]}
+                      onPress={() => {
+                        if (!marcaSelecionada) {
+                          Alert.alert('Atenção', 'Selecione a marca primeiro.');
+                          return;
+                        }
+                        setShowModalModelos(true);
+                      }}
+                      disabled={!marcaSelecionada}
+                    >
+                      <Text style={modeloSelecionado ? styles.selectText : styles.placeholderText}>
+                        {modeloSelecionado ? modeloSelecionado.nome : 'Selecione o Modelo'}
+                      </Text>
+                      <Ionicons name="chevron-down" size={18} color={colors.textSecondary} />
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={styles.toggleManualBtn}
+                      onPress={() => setModoManualVeiculo(true)}
+                    >
+                      <Ionicons name="create-outline" size={16} color={colors.primary} />
+                      <Text style={styles.toggleManualText}>Não encontrou na lista? Digitar manualmente</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : (
+                  <View style={styles.fipeGroup}>
+                    <TextInput
+                      style={styles.input}
+                      value={form.carModel}
+                      onChangeText={(t) => setForm((prev) => ({ ...prev, carModel: t }))}
+                      placeholder="Ex: Chevrolet Onix Plus 1.0 Turbo"
+                      placeholderTextColor={colors.muted}
+                    />
+                    <TouchableOpacity
+                      style={styles.toggleManualBtn}
+                      onPress={() => {
+                        setModoManualVeiculo(false);
+                        setMarcaSelecionada(null);
+                        setModeloSelecionado(null);
+                      }}
+                    >
+                      <Ionicons name="search-outline" size={16} color={colors.primary} />
+                      <Text style={styles.toggleManualText}>Buscar no catálogo oficial (FIPE)</Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
+
+                {/* Placa com Máscara */}
                 <Text style={styles.label}>Placa</Text>
                 <TextInput
                   style={styles.input}
                   value={form.carPlate}
-                  onChangeText={(t) => setF('carPlate')(t.toUpperCase())}
-                  placeholder="Ex: ABC-1234"
+                  onChangeText={(t) => setForm((prev) => ({ ...prev, carPlate: maskPlate(t) }))}
+                  placeholder="Ex: ABC-1234 ou ABC-1D23"
                   placeholderTextColor={colors.muted}
                   maxLength={8}
                   autoCapitalize="characters"
                 />
 
-                <Text style={styles.label}>Ano</Text>
+                {/* Ano */}
+                <Text style={styles.label}>Ano de Fabricação</Text>
                 <TextInput
                   style={styles.input}
                   value={form.carYear}
-                  onChangeText={setF('carYear')}
+                  onChangeText={(t) => setForm((prev) => ({ ...prev, carYear: t.replace(/\D/g, '') }))}
                   keyboardType="numeric"
                   placeholder="Ex: 2023"
                   placeholderTextColor={colors.muted}
                   maxLength={4}
                 />
 
+                {/* Combustível */}
                 <Text style={styles.label}>Combustível *</Text>
-                <TouchableOpacity style={styles.selectInput} onPress={() => setShowFuelPicker(true)}>
+                <TouchableOpacity
+                  style={styles.selectInput}
+                  onPress={() => setShowModalCombustivel(true)}
+                >
                   <Text style={form.carFuel ? styles.selectText : styles.placeholderText}>
                     {form.carFuel || 'Selecione o combustível'}
                   </Text>
                   <Ionicons name="chevron-down" size={18} color={colors.textSecondary} />
                 </TouchableOpacity>
 
-                <Text style={styles.label}>Quilometragem atual</Text>
+                {/* Odômetro / Km Atual com Máscara */}
+                <Text style={styles.label}>Quilometragem Atual (Km)</Text>
                 <TextInput
                   style={styles.input}
                   value={form.kmAtual}
-                  onChangeText={(t) => setF('kmAtual')(maskMileage(t))}
+                  onChangeText={(t) => setForm((prev) => ({ ...prev, kmAtual: maskMileage(t) }))}
                   keyboardType="numeric"
                   placeholder="Ex: 45.000"
                   placeholderTextColor={colors.muted}
                 />
 
-                <Text style={styles.label}>Consumo estimado (Km/L)</Text>
+                {/* Consumo Estimado */}
+                <Text style={styles.label}>
+                  {form.carFuel?.toLowerCase().includes('eletr')
+                    ? 'Consumo estimado (kWh/100km)'
+                    : 'Consumo estimado (Km/L)'}
+                </Text>
                 <TextInput
                   style={styles.input}
                   value={form.consumoEstimado}
-                  onChangeText={setF('consumoEstimado')}
+                  onChangeText={(t) => setForm((prev) => ({ ...prev, consumoEstimado: t }))}
                   keyboardType="decimal-pad"
                   placeholder="10"
                   placeholderTextColor={colors.muted}
                 />
 
+                {/* Botão Salvar */}
                 <TouchableOpacity
                   style={[styles.saveBtn, saving && { opacity: 0.6 }]}
                   onPress={handleSalvar}
@@ -334,34 +583,57 @@ export default function GaragemScreen() {
                     {saving ? 'SALVANDO...' : editingVehicle ? 'SALVAR ALTERAÇÕES' : 'ADICIONAR VEÍCULO'}
                   </Text>
                 </TouchableOpacity>
-                <View style={{ height: 20 }} />
+                <View style={{ height: 32 }} />
               </ScrollView>
             </Pressable>
           </KeyboardAvoidingView>
         </Pressable>
       </Modal>
 
-      {/* Picker combustível */}
-      <Modal visible={showFuelPicker} animationType="fade" transparent onRequestClose={() => setShowFuelPicker(false)}>
-        <Pressable style={styles.backdrop} onPress={() => setShowFuelPicker(false)}>
-          <View style={styles.fuelPicker}>
-            <Text style={styles.sheetTitle}>Combustível</Text>
-            {COMBUSTIVEIS.map((c) => (
-              <TouchableOpacity
-                key={c}
-                style={[styles.fuelOption, form.carFuel === c && styles.fuelOptionActive]}
-                onPress={() => {
-                  setF('carFuel')(c);
-                  setShowFuelPicker(false);
-                }}
-              >
-                <Text style={[styles.fuelOptionText, form.carFuel === c && styles.fuelOptionTextActive]}>{c}</Text>
-                {form.carFuel === c && <Ionicons name="checkmark" size={18} color={colors.primary} />}
-              </TouchableOpacity>
-            ))}
-          </View>
-        </Pressable>
-      </Modal>
+      {/* Modal FIPE de Marcas */}
+      <SelectionModal
+        visible={showModalMarcas}
+        onClose={() => setShowModalMarcas(false)}
+        title="Selecione a Marca"
+        data={marcas}
+        onSelect={(marca) => {
+          setMarcaSelecionada(marca);
+          setShowModalMarcas(false);
+          setShowModalModelos(true);
+        }}
+        onManualOption={() => {
+          setShowModalMarcas(false);
+          setModoManualVeiculo(true);
+        }}
+      />
+
+      {/* Modal FIPE de Modelos */}
+      <SelectionModal
+        visible={showModalModelos}
+        onClose={() => setShowModalModelos(false)}
+        title={`Modelos ${marcaSelecionada?.nome ?? ''}`}
+        data={modelosDaMarca}
+        onSelect={(modelo) => {
+          setModeloSelecionado(modelo);
+          setShowModalModelos(false);
+        }}
+        onManualOption={() => {
+          setShowModalModelos(false);
+          setModoManualVeiculo(true);
+        }}
+      />
+
+      {/* Modal de Combustível */}
+      <SelectionModal
+        visible={showModalCombustivel}
+        onClose={() => setShowModalCombustivel(false)}
+        title="Selecione o Combustível"
+        data={COMBUSTIVEIS}
+        onSelect={(item) => {
+          setForm((prev) => ({ ...prev, carFuel: item.nome }));
+          setShowModalCombustivel(false);
+        }}
+      />
     </View>
   );
 }
@@ -380,13 +652,14 @@ const styles = StyleSheet.create({
   subtitle: { color: colors.textSecondary, fontSize: 13, marginTop: 2 },
   addButton: {
     backgroundColor: colors.primary,
-    width: 42,
-    height: 42,
-    borderRadius: 21,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
+    elevation: 3,
   },
-  list: { paddingHorizontal: 16, paddingBottom: 24, gap: 12 },
+  list: { paddingHorizontal: 16, paddingBottom: 32, gap: 12 },
   emptyBox: { alignItems: 'center', paddingVertical: 60, gap: 8 },
   emptyText: { color: colors.muted, fontSize: 16 },
   emptyHint: { color: colors.muted, fontSize: 13 },
@@ -394,18 +667,21 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
     borderRadius: 14,
     padding: 14,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    gap: 10,
+  },
+  cardActive: { borderColor: colors.primary, backgroundColor: colors.primary + '12' },
+  cardHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    borderWidth: 1,
-    borderColor: colors.borderLight,
   },
-  cardActive: { borderColor: colors.primary, backgroundColor: colors.primary + '12' },
   cardLeft: { flexDirection: 'row', alignItems: 'center', flex: 1, gap: 12 },
   iconBox: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
+    width: 50,
+    height: 50,
+    borderRadius: 25,
     backgroundColor: colors.inputBackground,
     alignItems: 'center',
     justifyContent: 'center',
@@ -442,82 +718,203 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'flex-end' },
-  sheetWrapper: { justifyContent: 'flex-end' },
+  platformsBadgeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    paddingTop: 4,
+    borderTopWidth: 1,
+    borderTopColor: colors.borderLight,
+  },
+  platformBadge: {
+    backgroundColor: colors.inputBackground,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+  },
+  platformBadgeText: {
+    color: colors.textSecondary,
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.65)', justifyContent: 'flex-end' },
+  sheetWrapper: { justifyContent: 'flex-end', maxHeight: '90%' },
   sheet: {
     backgroundColor: colors.surface,
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
     padding: 20,
-    maxHeight: '92%',
+    maxHeight: '100%',
   },
   sheetHandle: {
     width: 40,
     height: 4,
-    backgroundColor: colors.border,
     borderRadius: 2,
+    backgroundColor: colors.mutedLight,
     alignSelf: 'center',
-    marginBottom: 16,
+    marginBottom: 12,
   },
-  sheetTitle: { color: colors.text, fontSize: 20, fontWeight: 'bold', marginBottom: 16, textAlign: 'center' },
-  label: { color: colors.textSecondary, fontSize: 13, marginBottom: 6, marginTop: 12 },
-  input: {
-    backgroundColor: colors.inputBackground,
+  sheetTitle: {
     color: colors.text,
-    borderRadius: 10,
-    padding: 13,
-    fontSize: 15,
-    borderWidth: 1,
-    borderColor: colors.border,
+    fontSize: 18,
+    fontWeight: 'bold',
+    marginBottom: 16,
+    textAlign: 'center',
   },
-  typeRow: { flexDirection: 'row', gap: 8 },
+  label: {
+    color: colors.text,
+    fontSize: 13,
+    fontWeight: '600',
+    marginTop: 12,
+    marginBottom: 6,
+  },
+  typeRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
   typeBtn: {
     flex: 1,
     paddingVertical: 10,
     borderRadius: 8,
-    alignItems: 'center',
     backgroundColor: colors.inputBackground,
+    alignItems: 'center',
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: colors.borderLight,
   },
-  typeBtnActive: { backgroundColor: colors.primary, borderColor: colors.primary },
-  typeBtnText: { color: colors.textSecondary, fontSize: 13, fontWeight: 'bold' },
-  typeBtnTextActive: { color: colors.textOnPrimary },
+  typeBtnActive: {
+    borderColor: colors.primary,
+    backgroundColor: colors.primary + '22',
+  },
+  typeBtnText: {
+    color: colors.textSecondary,
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  typeBtnTextActive: {
+    color: colors.primary,
+    fontWeight: 'bold',
+  },
+  fipeGroup: {
+    gap: 8,
+  },
+  input: {
+    backgroundColor: colors.inputBackground,
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    color: colors.text,
+    fontSize: 14,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+  },
   selectInput: {
     backgroundColor: colors.inputBackground,
-    borderWidth: 1,
-    borderColor: colors.border,
     borderRadius: 10,
-    padding: 13,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
   },
-  selectText: { color: colors.text, fontSize: 15 },
-  placeholderText: { color: colors.muted, fontSize: 15 },
+  selectText: {
+    color: colors.text,
+    fontSize: 14,
+  },
+  placeholderText: {
+    color: colors.muted,
+    fontSize: 14,
+  },
+  toggleManualBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 4,
+  },
+  toggleManualText: {
+    color: colors.primary,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  workPlatformsContainer: {
+    marginTop: 14,
+    marginBottom: 4,
+    padding: 12,
+    borderRadius: 12,
+    backgroundColor: colors.background,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+    gap: 8,
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  sectionHeaderTitle: {
+    color: colors.text,
+    fontSize: 14,
+    fontWeight: 'bold',
+  },
+  sectionHeaderSubtitle: {
+    color: colors.textSecondary,
+    fontSize: 12,
+    marginBottom: 4,
+  },
+  platformCategoryGroup: {
+    marginTop: 6,
+  },
+  platformCategoryTitle: {
+    color: colors.muted,
+    fontSize: 11,
+    fontWeight: '600',
+    marginBottom: 6,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+  },
+  platformChipsWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  chip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: colors.surface,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+  },
+  chipActive: {
+    backgroundColor: colors.primary,
+    borderColor: colors.primary,
+  },
+  chipText: {
+    color: colors.textSecondary,
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  chipTextActive: {
+    color: colors.textOnPrimary,
+    fontWeight: 'bold',
+  },
   saveBtn: {
     backgroundColor: colors.primary,
-    padding: 16,
-    borderRadius: 12,
+    paddingVertical: 14,
+    borderRadius: 10,
     alignItems: 'center',
     marginTop: 20,
   },
-  saveBtnText: { color: colors.textOnPrimary, fontSize: 15, fontWeight: 'bold' },
-  fuelPicker: {
-    backgroundColor: colors.surface,
-    borderRadius: 16,
-    padding: 20,
-    margin: 20,
+  saveBtnText: {
+    color: colors.textOnPrimary,
+    fontSize: 14,
+    fontWeight: 'bold',
+    letterSpacing: 0.5,
   },
-  fuelOption: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.borderLight,
-  },
-  fuelOptionActive: {},
-  fuelOptionText: { color: colors.text, fontSize: 15 },
-  fuelOptionTextActive: { color: colors.primary, fontWeight: 'bold' },
 });
