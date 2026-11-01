@@ -2,9 +2,11 @@ import DashboardCard from '@/components/DashboardCard';
 import { colors } from '@/constants/AppColors';
 import { useData } from '@/contexts/DataContext';
 import React from 'react';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
 export default function TendenciasScreen() {
+  const insets = useSafeAreaInsets();
   const { dados } = useData();
 
   const diasSemBackup = dados.backupLastExportedAt
@@ -12,7 +14,7 @@ export default function TendenciasScreen() {
     : 999;
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <ScrollView style={styles.container} contentContainerStyle={[styles.content, { paddingBottom: Math.max(insets.bottom, 16) + 24 }]}>
       <View style={styles.grid}>
         <DashboardCard
           title="Media Lucro/Hora (Mes)"

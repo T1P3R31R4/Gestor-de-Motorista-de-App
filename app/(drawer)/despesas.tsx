@@ -13,6 +13,7 @@ import { parseMoney } from '@/utils/parseMoney';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from 'expo-router';
 import React, { useCallback, useState } from 'react';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
     Alert,
     FlatList,
@@ -39,6 +40,7 @@ interface Despesa {
 const CATEGORIAS = ['Manutenção', 'Aluguel', 'Alimentação', 'Seguro/Impostos', 'Limpeza', 'Outros', 'Financiamento'];
 
 export default function DespesasScreen() {
+  const insets = useSafeAreaInsets();
   const { atualizarDados } = useData();
   const [valor, setValor] = useState('');
   const [descricao, setDescricao] = useState('');

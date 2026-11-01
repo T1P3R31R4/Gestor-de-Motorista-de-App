@@ -12,6 +12,7 @@ import { parseMoney } from '@/utils/parseMoney';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from 'expo-router';
 import React, { useCallback, useState } from 'react';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
     Alert,
     FlatList,
@@ -25,6 +26,7 @@ import {
 type Lembrete = MaintenanceReminder;
 
 export default function ManutencaoScreen() {
+  const insets = useSafeAreaInsets();
   const { dados, atualizarDados } = useData();
   const [lembretes, setLembretes] = useState<Lembrete[]>([]);
   const [loading, setLoading] = useState(false);

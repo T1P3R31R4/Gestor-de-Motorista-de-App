@@ -5,9 +5,11 @@ import { logger } from '@/utils/logger';
 import { parseMoney } from '@/utils/parseMoney';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useState } from 'react';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Alert, ScrollView, StyleSheet, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
 
 export default function AbastecerScreen() {
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const { atualizarDados, dados } = useData();
 
@@ -86,7 +88,7 @@ export default function AbastecerScreen() {
   };
 
   return (
-    <ScrollView style={styles.container}>
+    <ScrollView style={styles.container} contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 24 }}>
       <View style={styles.header}>
         <Text style={styles.title}>Novo Abastecimento</Text>
         <Text style={styles.subtitle}>Registre para controlar seu custo por Km</Text>

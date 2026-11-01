@@ -4,9 +4,11 @@ import { insertShift } from '@/database/services';
 import { logger } from '@/utils/logger';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useState } from 'react';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 
 export default function IniciarDiaScreen() {
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const { dados, atualizarDados } = useData();
 
@@ -66,7 +68,7 @@ export default function IniciarDiaScreen() {
   };
 
   return (
-    <ScrollView style={styles.container}>
+    <ScrollView style={styles.container} contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 24 }}>
       <View style={styles.header}>
         <Text style={styles.title}>Iniciar Rodagem</Text>
         <Text style={styles.subtitle}>Confira os dados antes de sair</Text>

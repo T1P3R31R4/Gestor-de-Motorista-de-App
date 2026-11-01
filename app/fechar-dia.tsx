@@ -14,6 +14,7 @@ import { parseMoney } from '@/utils/parseMoney';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useState } from 'react';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Alert, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 
 interface Ganho {
@@ -33,6 +34,7 @@ const formatHoursToHuman = (totalHours: number): string => {
 };
 
 export default function FecharDiaScreen() {
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const { turnoAbertoId, atualizarDados } = useData();
 

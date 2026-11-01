@@ -1,7 +1,6 @@
 import { PLATAFORMAS_TRABALHO } from '@/constants/workPlatforms';
 import { colors } from '@/constants/AppColors';
 import {
-  getMaintenanceReminders,
   saveOnboardingAndStart
 } from '@/database/services';
 import { logger } from '@/utils/logger';
@@ -22,13 +21,13 @@ import {
   View,
 } from 'react-native';
 
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FipeItem, SelectionModal } from '../components/selectionModal';
 
 interface OnboardingProps {
   onComplete: () => void;
 }
 
-type LembreteManutencao = { id: number; title: string; last_km: number; interval_km: number; notes: string };
 type TipoVeiculo = 'carros' | 'motos' | 'caminhoes';
 
 const COMBUSTIVEIS: FipeItem[] = [
@@ -43,6 +42,7 @@ const COMBUSTIVEIS: FipeItem[] = [
 
 
 export default function OnboardingScreen({ onComplete }: OnboardingProps) {
+  const insets = useSafeAreaInsets();
   const [stepIndex, setStepIndex] = useState(0);
   const [loading, setLoading] = useState(false);
 
@@ -73,10 +73,6 @@ export default function OnboardingScreen({ onComplete }: OnboardingProps) {
   const [kmAtual, setKmAtual] = useState('');
   const [consumo, setConsumo] = useState('10,00'); 
 
-  const [lembretes, setLembretes] = useState<LembreteManutencao[]>([]);
-  const [oleoKm, setOleoKm] = useState('');
-  const [pneusKm, setPneusKm] = useState('');
-  const [correiaKm, setCorreiaKm] = useState('');
 
   const [restoreMode, setRestoreMode] = useState(false);
   const [backupJson, setBackupJson] = useState('');
@@ -86,26 +82,13 @@ export default function OnboardingScreen({ onComplete }: OnboardingProps) {
   const stepsSequence = useMemo(() => {
     const sequence = ['welcome', 'driver', 'vehicle'];
     if (funcaoVeiculo === 'trabalho') sequence.push('platforms');
-    sequence.push('maintenance', 'finish');
+    sequence.push('finish');
     return sequence;
   }, [funcaoVeiculo]);
 
   const TOTAL_STEPS = stepsSequence.length;
   const currentStepId = stepsSequence[stepIndex];
   const progress = ((stepIndex + 1) / TOTAL_STEPS) * 100;
-
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const rows = await getMaintenanceReminders();
-        if (!cancelled) setLembretes(rows);
-      } catch (error) {
-        logger.error({ context: 'Onboarding.loadMaintenanceReminders', message: 'Falha.', error });
-      }
-    })();
-    return () => { cancelled = true; };
-  }, []);
 
   useEffect(() => {
     if (currentStepId !== 'finish') return;
@@ -209,39 +192,10 @@ export default function OnboardingScreen({ onComplete }: OnboardingProps) {
       }
     }
 
-    if (currentStepId === 'maintenance') {
-      Alert.alert(
-        'Tudo certo!',
-        'Lembrando que você poderá cadastrar outros veículos (como a sua moto ou carro de passeio) direto pelo painel de Configurações após finalizar.',
-        [
-          { text: 'Entendi', onPress: () => setStepIndex((s) => Math.min(s + 1, TOTAL_STEPS - 1)) }
-        ]
-      );
-      return; 
-    }
-
     setStepIndex((s) => Math.min(s + 1, TOTAL_STEPS - 1));
   };
 
   const goPrev = () => setStepIndex((s) => Math.max(s - 1, 0));
-
-  const preencherNaoLembro = () => {
-    const kmBase = unmaskNumeric(kmAtual) || 0;
-    if (kmBase <= 0) {
-      Alert.alert('Atenção', 'Informe primeiro a quilometragem atual no passo anterior.');
-      return;
-    }
-
-    const kmOleo = Math.max(0, kmBase + 1000 - 10000);
-    const kmPneus = Math.max(0, kmBase + 1000 - 10000);
-    const kmCorreia = Math.max(0, kmBase + 1000 - 50000);
-
-    setOleoKm(maskMileage(String(kmOleo)));
-    setPneusKm(maskMileage(String(kmPneus)));
-    setCorreiaKm(maskMileage(String(kmCorreia)));
-
-    Alert.alert('Pronto', 'Vamos te avisar em aproximadamente 1.000 km para cada item.');
-  };
 
   const handleRestore = async () => { /* ... */ };
   const handleRestoreFromFile = async () => { /* ... */ };
@@ -253,17 +207,6 @@ export default function OnboardingScreen({ onComplete }: OnboardingProps) {
 
     setLoading(true);
     try {
-      const manutencao: { id: number; lastKm: number; intervalKm: number; notes: string }[] = [];
-      const oleo = lembretes.find((l) => l.title.toLowerCase().includes('oleo'));
-      const pneus = lembretes.find((l) => l.title.includes('Pneu'));
-      const correia = lembretes.find((l) => l.title.includes('Correia'));
-
-      if (oleo && oleoKm) manutencao.push({ id: oleo.id, lastKm: unmaskNumeric(oleoKm), intervalKm: oleo.interval_km, notes: oleo.notes || '' });
-      if (pneus && pneusKm) manutencao.push({ id: pneus.id, lastKm: unmaskNumeric(pneusKm), intervalKm: pneus.interval_km, notes: pneus.notes || '' });
-      if (tipoVeiculo !== 'motos' && correia && correiaKm) {
-        manutencao.push({ id: correia.id, lastKm: unmaskNumeric(correiaKm), intervalKm: correia.interval_km, notes: correia.notes || '' });
-      }
-
       const finalCarModel = modoManualVeiculo
         ? modeloDigitado
         : `${marcaSelecionada?.nome} ${modeloSelecionado?.nome}`;
@@ -283,7 +226,7 @@ export default function OnboardingScreen({ onComplete }: OnboardingProps) {
         carFuel: combustivelSelecionado?.nome || undefined,
         carFunction: funcaoVeiculo, 
         workPlatforms: plataformasJSON,
-        manutencao: manutencao.length ? manutencao : undefined,
+        manutencao: undefined,
       });
 
       onComplete();
@@ -297,7 +240,7 @@ export default function OnboardingScreen({ onComplete }: OnboardingProps) {
 
   return (
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.container}>
-      <View style={styles.header}>
+      <View style={[styles.header, { paddingTop: Math.max(insets.top, 24) + 16 }]}>
         <Text style={styles.kicker}>Gestor Motorista PRO</Text>
         <View style={styles.progressTrack}>
           <View style={[styles.progressFill, { width: `${progress}%` }]} />
@@ -519,49 +462,6 @@ export default function OnboardingScreen({ onComplete }: OnboardingProps) {
           </View>
         )}
 
-        {currentStepId === 'maintenance' && (
-          <View>
-            <Text style={styles.title}>Raio-X da Manutenção</Text>
-            <Text style={styles.label}>Km da última troca de óleo</Text>
-            <TextInput 
-              style={styles.input} 
-              value={oleoKm} 
-              onChangeText={(t) => setOleoKm(maskMileage(t))} 
-              keyboardType="numeric" 
-              placeholder="Ex: 40.000" 
-              placeholderTextColor={colors.muted} 
-            />
-
-            <Text style={styles.label}>Km do último rodízio de pneus</Text>
-            <TextInput 
-              style={styles.input} 
-              value={pneusKm} 
-              onChangeText={(t) => setPneusKm(maskMileage(t))} 
-              keyboardType="numeric" 
-              placeholder="Ex: 38.000" 
-              placeholderTextColor={colors.muted} 
-            />
-
-            {tipoVeiculo !== 'motos' && (
-              <>
-                <Text style={styles.label}>Km da última troca da correia dentada</Text>
-                <TextInput 
-                  style={styles.input} 
-                  value={correiaKm} 
-                  onChangeText={(t) => setCorreiaKm(maskMileage(t))} 
-                  keyboardType="numeric" 
-                  placeholder="Ex: 20.000" 
-                  placeholderTextColor={colors.muted} 
-                />
-              </>
-            )}
-
-            <TouchableOpacity style={styles.secondaryButton} onPress={preencherNaoLembro}>
-              <Text style={styles.secondaryButtonText}>Não lembro, avisar em 1.000 km</Text>
-            </TouchableOpacity>
-          </View>
-        )}
-
         {currentStepId === 'finish' && (
           <View>
             <Animated.View style={[styles.heroIcon, { transform: [{ scale: successScale }] }]}>
@@ -614,7 +514,7 @@ export default function OnboardingScreen({ onComplete }: OnboardingProps) {
         }}
       />
 
-      <View style={styles.footer}>
+      <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 16) + 16 }]}>
         {stepIndex > 0 && (
           <TouchableOpacity style={styles.navGhost} onPress={goPrev} disabled={loading}>
             <Text style={styles.navGhostText}>Voltar</Text>

@@ -13,6 +13,7 @@ import { parseMoney } from '@/utils/parseMoney';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from 'expo-router';
 import React, { useCallback, useEffect, useState } from 'react';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   Alert,
   KeyboardAvoidingView,
@@ -83,6 +84,7 @@ function parsePlatforms(raw: string | null | undefined): string[] {
 }
 
 export default function GaragemScreen() {
+  const insets = useSafeAreaInsets();
   const { listaVeiculos, veiculoAtivo, mudarVeiculoAtivo, atualizarDados } = useData();
 
   const [modalVisible, setModalVisible] = useState(false);
@@ -301,7 +303,7 @@ export default function GaragemScreen() {
         </TouchableOpacity>
       </View>
 
-      <ScrollView contentContainerStyle={styles.list}>
+      <ScrollView contentContainerStyle={[styles.list, { paddingBottom: Math.max(insets.bottom, 16) + 32 }]}>
         {listaVeiculos.length === 0 && (
           <View style={styles.emptyBox}>
             <Ionicons name="car-sport-outline" size={48} color={colors.muted} />

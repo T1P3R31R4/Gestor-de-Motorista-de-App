@@ -17,6 +17,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 const HORAS_DIA_LIMITE = 12;
 
@@ -62,9 +63,10 @@ function DashboardPasseio() {
   );
 
   const custoMes = (dados.gastosCarro + dados.gastosPessoais).toFixed(2);
+  const insets = useSafeAreaInsets();
 
   return (
-    <ScrollView style={stylesPasseio.container} contentContainerStyle={{ paddingBottom: 24 }}>
+    <ScrollView style={stylesPasseio.container} contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 24 }}>
       <StatusBar barStyle="light-content" />
 
       <View style={stylesPasseio.header}>
@@ -198,6 +200,7 @@ const stylesPasseio = StyleSheet.create({
 // ============================================================
 function DashboardTrabalho() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { dados, getCustoPorKm, turnoAbertoId, atualizarDados } = useData();
   const [nomeMotorista, setNomeMotorista] = useState('');
 
@@ -229,7 +232,11 @@ function DashboardTrabalho() {
   const corLucroOp = dados.lucroOperacional >= 0 ? colors.primary : colors.danger;
 
   return (
-    <View style={styles.container}>
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={{ flexGrow: 1, paddingBottom: Math.max(insets.bottom, 16) + 16 }}
+      showsVerticalScrollIndicator={false}
+    >
       <StatusBar barStyle="light-content" />
 
       <View style={styles.header}>
@@ -349,7 +356,7 @@ function DashboardTrabalho() {
           </TouchableOpacity>
         </View>
       </View>
-    </View>
+    </ScrollView>
   );
 }
 

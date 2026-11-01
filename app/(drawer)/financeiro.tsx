@@ -20,6 +20,7 @@ import {
     View,
 } from 'react-native';
 import { BarChart, LineChart, PieChart } from "react-native-gifted-charts";
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 interface Turno { type: 'RECEITA'; id: number; date: string; amount: number; description: string; details: string; }
 interface Despesa { type: 'DESPESA'; id: number; date: string; amount: number; description: string; details: string | null; is_personal: boolean; }
@@ -28,6 +29,7 @@ interface Abastecimento { type: 'COMBUSTIVEL'; id: number; date: string; amount:
 type Transacao = Turno | Despesa | Abastecimento;
 
 export default function FinanceiroScreen() {
+  const insets = useSafeAreaInsets();
   const { veiculoAtivo } = useData();
   const [abaAtiva, setAbaAtiva] = useState<'extrato' | 'relatorios'>('extrato');
   const [transacoes, setTransacoes] = useState<Transacao[]>([]);
@@ -189,11 +191,11 @@ export default function FinanceiroScreen() {
               data={transacoes}
               keyExtractor={(item) => item.type + item.id}
               renderItem={renderExtratoItem}
-              contentContainerStyle={styles.listContent}
+              contentContainerStyle={[styles.listContent, { paddingBottom: Math.max(insets.bottom, 16) + 20 }]}
               ListEmptyComponent={<Text style={styles.emptyText}>Sem dados neste mês.</Text>}
             />
           ) : (
-            <ScrollView contentContainerStyle={styles.scrollContent}>
+            <ScrollView contentContainerStyle={[styles.scrollContent, { paddingBottom: Math.max(insets.bottom, 16) + 30 }]}>
               <View style={styles.resumoContainer}>
                 <Text style={styles.sectionTitle}>Balanço ({getMesFormatado(dataFiltro)})</Text>
                 <View style={styles.gridResumo}>

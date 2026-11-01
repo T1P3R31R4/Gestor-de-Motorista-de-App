@@ -22,10 +22,12 @@ import {
     View,
 } from 'react-native';
 import { BarChart, LineChart } from 'react-native-gifted-charts';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 const CHART_WIDTH = Math.min(Dimensions.get('window').width - 80, 320);
 
 export default function LucratividadeScreen() {
+  const insets = useSafeAreaInsets();
   const { veiculoAtivo } = useData();
   const [loading, setLoading] = useState(true);
   const [dataFiltro, setDataFiltro] = useState(new Date());
@@ -121,7 +123,7 @@ export default function LucratividadeScreen() {
         <ActivityIndicator size="large" color={colors.primary} style={styles.loader} />
       ) : (
         <ScrollView
-          contentContainerStyle={styles.scrollContent}
+          contentContainerStyle={[styles.scrollContent, { paddingBottom: Math.max(insets.bottom, 16) + 32 }]}
           showsVerticalScrollIndicator={false}
         >
           <View style={styles.resumoGrid}>

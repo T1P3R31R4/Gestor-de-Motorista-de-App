@@ -1536,9 +1536,16 @@ export async function resetFinancialData(): Promise<void> {
   }
 }
 
-/** Reset completo: apaga todos os dados e reseta o app como se nunca tivesse sido usado */
-export async function resetFullDatabase(): Promise<void> {
+/** Reset completo: limpa todas as tabelas e recria a base limpa ou populada com os mocks vigentes */
+export async function resetFullDatabase(options?: { seedMocks?: boolean }): Promise<void> {
+  if (options?.seedMocks) {
+    const { seedThreeVehiclesSixMonths } = await import('./seed');
+    await seedThreeVehiclesSixMonths();
+    return;
+  }
+
   const db = await getDb();
+  await db.execAsync('PRAGMA foreign_keys = OFF;');
   await db.execAsync('BEGIN TRANSACTION;');
   try {
     await db.execAsync(`
@@ -1547,11 +1554,13 @@ export async function resetFullDatabase(): Promise<void> {
       DELETE FROM fuel_logs;
       DELETE FROM expenses;
       DELETE FROM maintenance_reminders;
-      DELETE FROM settings;
       DELETE FROM fixed_costs;
+      DELETE FROM vehicles;
+      DELETE FROM settings;
+      DELETE FROM db_version;
     `);
     await db.execAsync(`
-      INSERT OR IGNORE INTO db_version (id, version) VALUES (1, ${BACKUP_VERSION});
+      INSERT OR REPLACE INTO db_version (id, version) VALUES (1, ${BACKUP_VERSION});
       INSERT OR IGNORE INTO settings (key, value) VALUES ('meta_mensal', '4000');
       INSERT OR IGNORE INTO settings (key, value) VALUES ('consumo_estimado', '10.0');
       INSERT OR IGNORE INTO settings (key, value) VALUES ('custo_previsto', '0.30');
@@ -1559,10 +1568,6 @@ export async function resetFullDatabase(): Promise<void> {
       INSERT OR IGNORE INTO settings (key, value) VALUES ('mei_enabled', '1');
       INSERT OR IGNORE INTO settings (key, value) VALUES ('mei_tax_rate', '0.06');
       INSERT OR IGNORE INTO settings (key, value) VALUES ('backup_last_exported_at', '');
-      INSERT OR IGNORE INTO maintenance_reminders (id, title, last_km, interval_km, notes) VALUES
-      (1, 'Troca de Óleo e Filtro', 0, 10000, ''),
-      (2, 'Rodízio de Pneus', 0, 10000, ''),
-      (3, 'Correia Dentada', 0, 50000, '');
 
       INSERT OR IGNORE INTO fixed_costs (name, annual_amount, enabled) VALUES ('IPVA', 0, 1);
       INSERT OR IGNORE INTO fixed_costs (name, annual_amount, enabled) VALUES ('Seguro', 0, 1);
@@ -1572,6 +1577,8 @@ export async function resetFullDatabase(): Promise<void> {
   } catch (error) {
     await db.execAsync('ROLLBACK;');
     throw error;
+  } finally {
+    await db.execAsync('PRAGMA foreign_keys = ON;');
   }
 }
 

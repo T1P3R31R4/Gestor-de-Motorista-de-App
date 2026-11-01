@@ -13,10 +13,12 @@ import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useEffect, useState } from 'react';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useResetToOnboarding } from '../_layout';
 
 export default function ConfiguracoesScreen() {
+  const insets = useSafeAreaInsets();
   const { dados, salvarConfiguracoes, resetarBancoDeDados, atualizarDados } = useData();
   const resetToOnboarding = useResetToOnboarding();
   const router = useRouter();
@@ -188,6 +190,34 @@ export default function ConfiguracoesScreen() {
     );
   };
 
+  const handleCarregarMock = () => {
+    Alert.alert(
+      'Carregar dados simulados',
+      'Esta ação substitui todos os dados atuais por uma simulação realista de 6 meses com 3 veículos (Carro Elétrico de Passeio, Carro a Gasolina de Trabalho e Motocicleta de Passeio).',
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        {
+          text: 'Carregar Mock',
+          onPress: async () => {
+            try {
+              await resetFullDatabase({ seedMocks: true });
+              await atualizarDados();
+              Alert.alert('Sucesso', 'Base recriada com dados simulados de 3 veículos e 6 meses!', [
+                {
+                  text: 'Ver Painel',
+                  onPress: () => router.replace('/(drawer)'),
+                },
+              ]);
+            } catch (error) {
+              logger.error({ context: 'Configuracoes.handleCarregarMock', message: 'Falha ao carregar mocks.', error });
+              Alert.alert('Erro', 'Não foi possível carregar os dados simulados.');
+            }
+          },
+        },
+      ]
+    );
+  };
+
   const handleResetCompleto = () => {
     Alert.alert(
       'Reset completo do App',
@@ -212,7 +242,7 @@ export default function ConfiguracoesScreen() {
   };
 
   return (
-    <ScrollView style={styles.container}>
+    <ScrollView style={styles.container} contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 24 }}>
       <View style={styles.header}>
         <Text style={styles.title}>Minha Garagem</Text>
         <Text style={styles.subtitle}>Ajustes finos do seu negócio</Text>
@@ -375,6 +405,17 @@ export default function ConfiguracoesScreen() {
         Zera tudo e volta à tela inicial de configuração. Útil para testes ou começar do zero.
       </Text>
 
+      <TouchableOpacity
+        style={[styles.dangerButton, styles.mockButton]}
+        onPress={handleCarregarMock}
+      >
+        <Ionicons name="sparkles-outline" size={20} color={colors.accentBlue} style={styles.dangerIcon} />
+        <Text style={[styles.dangerText, { color: colors.accentBlue }]}>Carregar dados simulados (3 Veículos / 6 Meses)</Text>
+      </TouchableOpacity>
+      <Text style={styles.dangerDesc}>
+        Gera 6 meses de histórico com turnos Uber/99/SPX, despesas e manutenções adaptativas para simulação.
+      </Text>
+
     </ScrollView>
   );
 }
@@ -477,6 +518,9 @@ const styles = StyleSheet.create({
   },
   resetFullButton: {
     borderColor: colors.warning,
+  },
+  mockButton: {
+    borderColor: colors.accentBlue,
   },
   dangerIcon: {
     marginRight: 10,

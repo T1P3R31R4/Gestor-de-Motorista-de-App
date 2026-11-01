@@ -19,6 +19,8 @@ export default function DrawerLayout() {
           drawerActiveTintColor: colors.primary,
           drawerInactiveTintColor: colors.mutedLight,
           headerTitleStyle: { fontWeight: 'bold' },
+          headerTitleContainerStyle: { flexShrink: 1, maxWidth: '58%' },
+          headerRightContainerStyle: { flexShrink: 0, paddingRight: 8 },
           headerRight: () => <VehicleSelector />,
         }}
       >
