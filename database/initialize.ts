@@ -59,7 +59,12 @@ export async function initializeDatabase() {
       end_time TEXT,
       start_km INTEGER NOT NULL,
       end_km INTEGER,
-      total_breaks INTEGER DEFAULT 0
+      total_breaks INTEGER DEFAULT 0,
+      veiculo_id INTEGER,
+      vehicle_id INTEGER,
+      status TEXT DEFAULT 'completed',
+      route_polyline TEXT,
+      car_function TEXT
     );
 
     CREATE TABLE IF NOT EXISTS rides (
@@ -113,6 +118,15 @@ export async function initializeDatabase() {
       annual_amount REAL NOT NULL DEFAULT 0,
       enabled INTEGER NOT NULL DEFAULT 1
     );
+
+    CREATE TABLE IF NOT EXISTS tracking_blackouts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      start_time TEXT NOT NULL,
+      end_time TEXT NOT NULL,
+      days_of_week TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL
+    );
   `);
 
   // Auto-reparo de schema: cobre casos em que o db_version ficou inconsistente
@@ -121,6 +135,11 @@ export async function initializeDatabase() {
   await ensureColumnExists(db, 'shifts', 'total_breaks', "ALTER TABLE shifts ADD COLUMN total_breaks INTEGER DEFAULT 0;");
   await ensureColumnExists(db, 'expenses', 'is_personal', "ALTER TABLE expenses ADD COLUMN is_personal BOOLEAN DEFAULT 0;");
   await ensureColumnExists(db, 'maintenance_reminders', 'notes', "ALTER TABLE maintenance_reminders ADD COLUMN notes TEXT DEFAULT '';");
+  await ensureColumnExists(db, 'shifts', 'status', "ALTER TABLE shifts ADD COLUMN status TEXT DEFAULT 'completed';");
+  await ensureColumnExists(db, 'shifts', 'route_polyline', "ALTER TABLE shifts ADD COLUMN route_polyline TEXT;");
+  await ensureColumnExists(db, 'shifts', 'car_function', "ALTER TABLE shifts ADD COLUMN car_function TEXT;");
+  await ensureColumnExists(db, 'shifts', 'veiculo_id', "ALTER TABLE shifts ADD COLUMN veiculo_id INTEGER;");
+  await ensureColumnExists(db, 'shifts', 'vehicle_id', "ALTER TABLE shifts ADD COLUMN vehicle_id INTEGER;");
 
   // Garante dados-base essenciais mesmo se o db_version estiver correto,
   // mas as tabelas estiverem parcialmente vazias por migracao/interrupcao.
@@ -133,6 +152,7 @@ export async function initializeDatabase() {
     INSERT OR IGNORE INTO settings (key, value) VALUES ('mei_enabled', '1');
     INSERT OR IGNORE INTO settings (key, value) VALUES ('mei_tax_rate', '0.06');
     INSERT OR IGNORE INTO settings (key, value) VALUES ('backup_last_exported_at', '');
+    INSERT OR IGNORE INTO settings (key, value) VALUES ('tracking_auto_enabled', '0');
 
     INSERT OR IGNORE INTO fixed_costs (name, annual_amount, enabled) VALUES ('IPVA', 0, 1);
     INSERT OR IGNORE INTO fixed_costs (name, annual_amount, enabled) VALUES ('Seguro', 0, 1);
@@ -250,6 +270,10 @@ export async function initializeDatabase() {
   await migrateToV6(db, currentVersion);
   currentVersion = Math.max(currentVersion, 6);
 
+  // --- MIGRACAO PARA V7 (rastreamento de deslocamentos e janelas de bloqueio) ---
+  await migrateToV7(db, currentVersion);
+  currentVersion = Math.max(currentVersion, 7);
+
   logger.info({ context: 'Database.initialize', message: 'Banco de dados pronto e verificado.' });
 }
 
@@ -346,4 +370,32 @@ async function migrateToV6(db: SQLite.SQLiteDatabase, currentVersion: number) {
   }
 
   await db.runAsync('UPDATE db_version SET version = 6 WHERE id = 1');
+}
+
+async function migrateToV7(db: SQLite.SQLiteDatabase, currentVersion: number) {
+  await db.execAsync(`
+    CREATE TABLE IF NOT EXISTS tracking_blackouts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      start_time TEXT NOT NULL,
+      end_time TEXT NOT NULL,
+      days_of_week TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL
+    );
+
+    INSERT OR IGNORE INTO settings (key, value) VALUES ('tracking_auto_enabled', '0');
+  `);
+
+  await ensureColumnExists(db, 'shifts', 'status', "ALTER TABLE shifts ADD COLUMN status TEXT DEFAULT 'completed';");
+  await ensureColumnExists(db, 'shifts', 'route_polyline', "ALTER TABLE shifts ADD COLUMN route_polyline TEXT;");
+  await ensureColumnExists(db, 'shifts', 'car_function', "ALTER TABLE shifts ADD COLUMN car_function TEXT;");
+  await ensureColumnExists(db, 'shifts', 'veiculo_id', "ALTER TABLE shifts ADD COLUMN veiculo_id INTEGER;");
+  await ensureColumnExists(db, 'shifts', 'vehicle_id', "ALTER TABLE shifts ADD COLUMN vehicle_id INTEGER;");
+
+  if (currentVersion >= 7) return;
+
+  logger.info({ context: 'Database.initialize', message: 'Aplicando migração v7 (rastreamento e janelas de bloqueio).' });
+
+  await db.runAsync("UPDATE shifts SET status = 'completed' WHERE status IS NULL;");
+  await db.runAsync('UPDATE db_version SET version = 7 WHERE id = 1');
 }

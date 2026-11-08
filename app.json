@@ -2,6 +2,7 @@
   "expo": {
     "name": "Gestor Motorista",
     "slug": "gestor-motorista",
+    "owner": "t1p3r31r4",
     "scheme": "gestormotorista",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -20,7 +21,15 @@
         "monochromeImage": "./assets/android-icon-monochrome.png",
         "backgroundColor": "#000000"
       },
-      "package": "com.tiago.gestormotorista"
+      "package": "com.tiago.gestormotorista",
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_BACKGROUND_LOCATION",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_LOCATION",
+        "ACTIVITY_RECOGNITION"
+      ]
     },
     "web": {
       "favicon": "./assets/favicon.png",
@@ -30,6 +39,14 @@
       "expo-router",
       "expo-sqlite",
       "expo-notifications",
+      [
+        "expo-location",
+        {
+          "locationAlwaysAndWhenInUsePermission": "Permitir que o Gestor Motorista acesse sua localização para rastrear deslocamentos automaticamente e registrar a quilometragem percorrida.",
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
+        }
+      ],
       [
         "expo-splash-screen",
         {

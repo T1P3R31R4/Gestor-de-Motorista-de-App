@@ -13,6 +13,11 @@ import { getOnboardingStatus } from '@/database/services';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { logger } from '@/utils/logger';
 import { configureTelemetry } from '@/utils/telemetry';
+import {
+  setupNotificationCategories,
+  setupNotificationResponseListener,
+  syncGhostTrackingState,
+} from '@/utils/backgroundTracking';
 import OnboardingScreen from './onboarding';
 
 export const ResetToOnboardingContext = createContext<{ resetToOnboarding: () => void } | null>(null);
@@ -26,10 +31,10 @@ SplashScreen.preventAutoHideAsync();
 configureTelemetry();
 
 Notifications.setNotificationHandler({
-  handleNotification: async () => ({
+  handleNotification: async (notification) => ({
     shouldShowBanner: true,
     shouldShowList: true,
-    shouldPlaySound: false,
+    shouldPlaySound: Boolean(notification?.request?.content?.sound ?? true),
     shouldSetBadge: false,
   }),
 });
@@ -97,7 +102,16 @@ export default function RootLayout() {
           name: 'Backup Reminder',
           importance: Notifications.AndroidImportance.DEFAULT,
         });
+        await Notifications.setNotificationChannelAsync('tracking-reminders', {
+          name: 'Rastreamento de Deslocamento',
+          importance: Notifications.AndroidImportance.HIGH,
+          vibrationPattern: [0, 250, 250, 250],
+          lightColor: '#4CD137',
+        });
       }
+
+      await setupNotificationCategories();
+      await syncGhostTrackingState();
 
       const scheduled = await Notifications.getAllScheduledNotificationsAsync();
       const alreadyScheduled = scheduled.some((item) => item.content.data?.type === 'backup-reminder');
@@ -119,6 +133,13 @@ export default function RootLayout() {
 
     ensureBackupReminder();
   }, [onboardingComplete]);
+
+  useEffect(() => {
+    const cleanup = setupNotificationResponseListener();
+    return () => {
+      cleanup();
+    };
+  }, []);
 
   const handleOnboardingComplete = useCallback(() => {
     setOnboardingComplete(true);

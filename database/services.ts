@@ -141,6 +141,35 @@ export interface ShiftSummary {
   details: string;
 }
 
+export interface ShiftRow {
+  id: number;
+  start_time: string;
+  end_time: string | null;
+  start_km: number;
+  end_km: number | null;
+  total_breaks: number;
+  veiculo_id: number | null;
+  status: 'completed' | 'pending' | 'discarded';
+  route_polyline: string | null;
+  car_function: string | null;
+}
+
+export interface TrackingBlackout {
+  id: number;
+  start_time: string;
+  end_time: string;
+  days_of_week: number[];
+  enabled: boolean;
+  created_at: string;
+}
+
+export interface TrackingBlackoutInput {
+  start_time: string;
+  end_time: string;
+  days_of_week: number[];
+  enabled?: boolean;
+}
+
 export interface ExpenseRow {
   id: number;
   category: string;
@@ -595,27 +624,183 @@ export async function updateVehicleSettings(modelo: string, placa: string, ano: 
 // SHIFTS
 // =============================================================================
 
-export async function insertShift(startTime: string, startKm: number, veiculoId?: number): Promise<number> {
+export async function insertShift(
+  startTime: string,
+  startKm: number,
+  veiculoId?: number,
+  options?: {
+    status?: 'completed' | 'pending' | 'discarded';
+    routePolyline?: string;
+    carFunction?: string;
+  }
+): Promise<number> {
   const db = await getDb();
-  const vehicleId = await resolveVehicleId(veiculoId);
-  if (vehicleId == null) {
+  const vehicleId = veiculoId !== undefined ? await resolveVehicleId(veiculoId) : await resolveVehicleId();
+  const status = options?.status ?? 'completed';
+  const routePolyline = options?.routePolyline ?? null;
+  const carFunction = options?.carFunction ?? null;
+
+  if (status !== 'pending' && vehicleId == null) {
     throw new Error('Nenhum veículo ativo. Cadastre um veículo antes de iniciar o turno.');
   }
 
-  const openShift = await db.getFirstAsync<{ id: number }>(
-    'SELECT id FROM shifts WHERE end_time IS NULL AND veiculo_id = ? ORDER BY id DESC LIMIT 1',
-    [vehicleId]
-  );
-  if (openShift?.id) {
-    throw new Error('Ja existe um turno aberto. Feche o turno atual antes de iniciar outro.');
+  if (vehicleId != null) {
+    const openShift = await db.getFirstAsync<{ id: number }>(
+      "SELECT id FROM shifts WHERE end_time IS NULL AND veiculo_id = ? AND (status IS NULL OR status = 'completed') ORDER BY id DESC LIMIT 1",
+      [vehicleId]
+    );
+    if (openShift?.id) {
+      throw new Error('Ja existe um turno aberto. Feche o turno atual antes de iniciar outro.');
+    }
   }
 
   const result = await db.runAsync(
-    'INSERT INTO shifts (start_time, start_km, veiculo_id) VALUES (?, ?, ?)',
-    [startTime, startKm, vehicleId]
+    'INSERT INTO shifts (start_time, start_km, veiculo_id, vehicle_id, status, route_polyline, car_function) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    [startTime, startKm, vehicleId, vehicleId, status, routePolyline, carFunction]
   );
-  await bumpVehicleOdometer(vehicleId, startKm);
+  if (vehicleId != null) {
+    await bumpVehicleOdometer(vehicleId, startKm);
+  }
   return result.lastInsertRowId;
+}
+
+export async function updateShiftRoute(shiftId: number, routePolyline: string): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('UPDATE shifts SET route_polyline = ? WHERE id = ?', [routePolyline, shiftId]);
+}
+
+export async function updateShiftStatus(
+  shiftId: number,
+  status: 'completed' | 'pending' | 'discarded',
+  additional?: { endKm?: number; endTime?: string; veiculoId?: number; carFunction?: string }
+): Promise<void> {
+  const db = await getDb();
+  const sets = ['status = ?'];
+  const params: (string | number | null)[] = [status];
+
+  if (additional?.endKm !== undefined) {
+    sets.push('end_km = ?');
+    params.push(additional.endKm);
+  }
+  if (additional?.endTime !== undefined) {
+    sets.push('end_time = ?');
+    params.push(additional.endTime);
+  }
+  if (additional?.veiculoId !== undefined) {
+    sets.push('veiculo_id = ?', 'vehicle_id = ?');
+    params.push(additional.veiculoId, additional.veiculoId);
+  }
+  if (additional?.carFunction !== undefined) {
+    sets.push('car_function = ?');
+    params.push(additional.carFunction);
+  }
+  params.push(shiftId);
+
+  await db.runAsync(`UPDATE shifts SET ${sets.join(', ')} WHERE id = ?`, params);
+}
+
+export async function getPendingShifts(): Promise<ShiftRow[]> {
+  const db = await getDb();
+  return db.getAllAsync<ShiftRow>(
+    "SELECT * FROM shifts WHERE status = 'pending' ORDER BY id DESC"
+  );
+}
+
+export async function getPendingShiftsToClassify(): Promise<ShiftRow[]> {
+  const db = await getDb();
+  return db.getAllAsync<ShiftRow>(
+    "SELECT * FROM shifts WHERE status = 'pending' AND (end_time IS NOT NULL OR veiculo_id IS NULL) ORDER BY id DESC"
+  );
+}
+
+export async function getPendingShiftsCount(): Promise<number> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<{ count: number }>(
+    "SELECT COUNT(*) as count FROM shifts WHERE status = 'pending' AND (end_time IS NOT NULL OR veiculo_id IS NULL)"
+  );
+  return row?.count ?? 0;
+}
+
+export async function classifyPendingShift(
+  shiftId: number,
+  data: {
+    veiculoId: number;
+    carFunction: 'trabalho' | 'passeio';
+    startKm: number;
+    endKm: number;
+    routePolyline?: string;
+  }
+): Promise<void> {
+  const db = await getDb();
+  if (data.routePolyline) {
+    await db.runAsync(
+      `UPDATE shifts
+       SET veiculo_id = ?, vehicle_id = ?, car_function = ?, start_km = ?, end_km = ?, status = 'completed', route_polyline = ?
+       WHERE id = ?`,
+      [data.veiculoId, data.veiculoId, data.carFunction, data.startKm, data.endKm, data.routePolyline, shiftId]
+    );
+  } else {
+    await db.runAsync(
+      `UPDATE shifts
+       SET veiculo_id = ?, vehicle_id = ?, car_function = ?, start_km = ?, end_km = ?, status = 'completed'
+       WHERE id = ?`,
+      [data.veiculoId, data.veiculoId, data.carFunction, data.startKm, data.endKm, shiftId]
+    );
+  }
+  await bumpVehicleOdometer(data.veiculoId, data.endKm);
+}
+
+export async function discardShift(shiftId: number): Promise<void> {
+  const db = await getDb();
+  await db.runAsync("UPDATE shifts SET status = 'discarded' WHERE id = ?", [shiftId]);
+}
+
+export async function isGhostTrackingPaused(): Promise<boolean> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<{ value: string }>(
+    "SELECT value FROM settings WHERE key = 'ghost_tracking_paused_until'"
+  );
+  if (!row?.value) return false;
+  const until = parseInt(row.value, 10);
+  return Number.isFinite(until) && until > Date.now();
+}
+
+export async function pauseGhostTracking(durationMs: number = 2 * 60 * 60 * 1000): Promise<void> {
+  const db = await getDb();
+  const until = Date.now() + durationMs;
+  await db.runAsync(
+    "INSERT OR REPLACE INTO settings (key, value) VALUES ('ghost_tracking_paused_until', ?)",
+    [String(until)]
+  );
+}
+
+export async function clearGhostTrackingPause(): Promise<void> {
+  const db = await getDb();
+  await db.runAsync(
+    "INSERT OR REPLACE INTO settings (key, value) VALUES ('ghost_tracking_paused_until', '0')"
+  );
+}
+
+export async function getGhostActiveShiftId(): Promise<number | null> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<{ value: string }>(
+    "SELECT value FROM settings WHERE key = 'ghost_active_shift_id'"
+  );
+  if (!row?.value) return null;
+  const id = parseInt(row.value, 10);
+  return Number.isFinite(id) && id > 0 ? id : null;
+}
+
+export async function setGhostActiveShiftId(shiftId: number | null): Promise<void> {
+  const db = await getDb();
+  if (shiftId === null) {
+    await db.runAsync("DELETE FROM settings WHERE key = 'ghost_active_shift_id'");
+  } else {
+    await db.runAsync(
+      "INSERT OR REPLACE INTO settings (key, value) VALUES ('ghost_active_shift_id', ?)",
+      [String(shiftId)]
+    );
+  }
 }
 
 export async function getOpenShiftId(veiculoId?: number): Promise<number | null> {
@@ -627,6 +812,26 @@ export async function getOpenShiftId(veiculoId?: number): Promise<number | null>
     [vehicleId]
   );
   return rows.length > 0 ? rows[0].id : null;
+}
+
+export async function getOpenShift(veiculoId?: number): Promise<ShiftRow | null> {
+  const db = await getDb();
+  const vehicleId = await resolveVehicleId(veiculoId);
+  if (vehicleId == null) return null;
+  const row = await db.getFirstAsync<ShiftRow>(
+    'SELECT * FROM shifts WHERE end_time IS NULL AND veiculo_id = ? ORDER BY id DESC LIMIT 1',
+    [vehicleId]
+  );
+  return row ?? null;
+}
+
+export async function getShiftById(shiftId: number): Promise<ShiftRow | null> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<ShiftRow>(
+    'SELECT * FROM shifts WHERE id = ?',
+    [shiftId]
+  );
+  return row ?? null;
 }
 
 export async function getShiftStartKm(shiftId: number): Promise<number | null> {
@@ -695,15 +900,23 @@ export async function closeShiftWithRides(
   shiftId: number,
   endTime: string,
   endKm: number,
-  rides: CloseShiftRideInput[]
+  rides: CloseShiftRideInput[],
+  routePolyline?: string
 ): Promise<void> {
   const db = await getDb();
   await db.execAsync('BEGIN TRANSACTION;');
   try {
-    await db.runAsync(
-      'UPDATE shifts SET end_time = ?, end_km = ? WHERE id = ?',
-      [endTime, endKm, shiftId]
-    );
+    if (routePolyline) {
+      await db.runAsync(
+        "UPDATE shifts SET end_time = ?, end_km = ?, status = 'completed', route_polyline = ? WHERE id = ?",
+        [endTime, endKm, routePolyline, shiftId]
+      );
+    } else {
+      await db.runAsync(
+        "UPDATE shifts SET end_time = ?, end_km = ?, status = 'completed' WHERE id = ?",
+        [endTime, endKm, shiftId]
+      );
+    }
     const shift = await db.getFirstAsync<{ veiculo_id: number | null }>('SELECT veiculo_id FROM shifts WHERE id = ?', [shiftId]);
     if (shift?.veiculo_id) await bumpVehicleOdometer(shift.veiculo_id, endKm);
 
@@ -719,6 +932,34 @@ export async function closeShiftWithRides(
   } catch (error) {
     await db.execAsync('ROLLBACK;');
     throw error;
+  }
+}
+
+export async function completePasseioShift(
+  shiftId: number,
+  endKm: number,
+  endTime: string,
+  routePolyline?: string
+): Promise<void> {
+  const db = await getDb();
+  if (routePolyline) {
+    await db.runAsync(
+      "UPDATE shifts SET end_time = ?, end_km = ?, status = 'completed', route_polyline = ? WHERE id = ?",
+      [endTime, endKm, routePolyline, shiftId]
+    );
+  } else {
+    await db.runAsync(
+      "UPDATE shifts SET end_time = ?, end_km = ?, status = 'completed' WHERE id = ?",
+      [endTime, endKm, shiftId]
+    );
+  }
+
+  const shift = await db.getFirstAsync<{ veiculo_id: number | null }>(
+    'SELECT veiculo_id FROM shifts WHERE id = ?',
+    [shiftId]
+  );
+  if (shift?.veiculo_id) {
+    await bumpVehicleOdometer(shift.veiculo_id, endKm);
   }
 }
 
@@ -1764,4 +2005,109 @@ export async function importDatabaseBackup(backupJson: string): Promise<void> {
   } finally {
     await db.execAsync('PRAGMA foreign_keys = ON;');
   }
+}
+
+// =============================================================================
+// TRACKING & JANELAS DE BLOQUEIO (BLACKOUTS)
+// =============================================================================
+
+export async function getTrackingAutoEnabled(): Promise<boolean> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<{ value: string }>(
+    "SELECT value FROM settings WHERE key = 'tracking_auto_enabled'"
+  );
+  return row?.value === '1';
+}
+
+export async function setTrackingAutoEnabled(enabled: boolean): Promise<void> {
+  const db = await getDb();
+  await db.runAsync(
+    "INSERT OR REPLACE INTO settings (key, value) VALUES ('tracking_auto_enabled', ?)",
+    [enabled ? '1' : '0']
+  );
+}
+
+export async function getTrackingBlackouts(): Promise<TrackingBlackout[]> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<{
+    id: number;
+    start_time: string;
+    end_time: string;
+    days_of_week: string;
+    enabled: number;
+    created_at: string;
+  }>('SELECT * FROM tracking_blackouts ORDER BY id ASC');
+
+  return rows.map((r) => {
+    let days: number[] = [];
+    try {
+      days = JSON.parse(r.days_of_week);
+      if (!Array.isArray(days)) days = [];
+    } catch {
+      days = [];
+    }
+    return {
+      id: r.id,
+      start_time: r.start_time,
+      end_time: r.end_time,
+      days_of_week: days,
+      enabled: Boolean(r.enabled),
+      created_at: r.created_at,
+    };
+  });
+}
+
+export async function insertTrackingBlackout(input: TrackingBlackoutInput): Promise<number> {
+  const db = await getDb();
+  const res = await db.runAsync(
+    'INSERT INTO tracking_blackouts (start_time, end_time, days_of_week, enabled, created_at) VALUES (?, ?, ?, ?, ?)',
+    [
+      input.start_time,
+      input.end_time,
+      JSON.stringify(input.days_of_week),
+      input.enabled === false ? 0 : 1,
+      new Date().toISOString(),
+    ]
+  );
+  return res.lastInsertRowId;
+}
+
+export async function updateTrackingBlackout(
+  id: number,
+  input: Partial<TrackingBlackoutInput>
+): Promise<void> {
+  const db = await getDb();
+  const sets: string[] = [];
+  const params: (string | number)[] = [];
+
+  if (input.start_time !== undefined) {
+    sets.push('start_time = ?');
+    params.push(input.start_time);
+  }
+  if (input.end_time !== undefined) {
+    sets.push('end_time = ?');
+    params.push(input.end_time);
+  }
+  if (input.days_of_week !== undefined) {
+    sets.push('days_of_week = ?');
+    params.push(JSON.stringify(input.days_of_week));
+  }
+  if (input.enabled !== undefined) {
+    sets.push('enabled = ?');
+    params.push(input.enabled ? 1 : 0);
+  }
+
+  if (sets.length === 0) return;
+  params.push(id);
+  await db.runAsync(`UPDATE tracking_blackouts SET ${sets.join(', ')} WHERE id = ?`, params);
+}
+
+export async function toggleTrackingBlackout(id: number, enabled: boolean): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('UPDATE tracking_blackouts SET enabled = ? WHERE id = ?', [enabled ? 1 : 0, id]);
+}
+
+export async function deleteTrackingBlackout(id: number): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('DELETE FROM tracking_blackouts WHERE id = ?', [id]);
 }

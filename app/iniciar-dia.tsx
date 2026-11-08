@@ -1,6 +1,7 @@
 import { colors } from '@/constants/AppColors';
 import { useData } from '@/contexts/DataContext';
 import { insertShift } from '@/database/services';
+import { locationTrackingService } from '@/utils/locationTracking';
 import { logger } from '@/utils/logger';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useState } from 'react';
@@ -44,6 +45,12 @@ export default function IniciarDiaScreen() {
       const dataHoraAtual = new Date().toISOString();
       const shiftId = await insertShift(dataHoraAtual, kmInicialNum);
       logger.info({ context: 'IniciarDia.handleIniciar', message: 'Turno iniciado com sucesso.', extra: { shiftId } });
+
+      try {
+        await locationTrackingService.startTracking(shiftId, kmInicialNum);
+      } catch (locErr) {
+        logger.warn({ context: 'IniciarDia.handleIniciar', message: 'Não foi possível iniciar rastreamento GPS imediato', error: locErr });
+      }
 
       await atualizarDados();
 

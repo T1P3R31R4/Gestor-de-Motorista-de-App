@@ -1,14 +1,18 @@
 import BaseModal from '@/components/BaseModal';
+import RouteSummaryModal from '@/components/RouteSummaryModal';
 import { colors } from '@/constants/AppColors';
 import { useData } from '@/contexts/DataContext';
 import {
   closeShiftWithRides,
   getMaxFuelKmInRange,
   getOpenShiftId,
+  getShiftById,
   getShiftStartKm,
   getShiftTimeRange,
   getWorkedHoursToday,
 } from '@/database/services';
+import { calculateDistanceKm } from '@/utils/distance';
+import { locationTrackingService, LocationPoint } from '@/utils/locationTracking';
 import { logger } from '@/utils/logger';
 import { parseMoney } from '@/utils/parseMoney';
 import { Ionicons } from '@expo/vector-icons';
@@ -45,15 +49,63 @@ export default function FecharDiaScreen() {
   const [modalVisible, setModalVisible] = useState(false);
   const [activeShiftId, setActiveShiftId] = useState<number | null>(null);
 
+  // Rastreamento GPS e Modal de Resumo com Mapa
+  const [routeModalVisible, setRouteModalVisible] = useState(false);
+  const [routePoints, setRoutePoints] = useState<LocationPoint[]>([]);
+  const [trackedDistanceKm, setTrackedDistanceKm] = useState(0);
+
   useEffect(() => {
     setActiveShiftId(turnoAbertoId);
   }, [turnoAbertoId]);
 
   useEffect(() => {
     async function carregarDadosTurno() {
-      if (activeShiftId === null) return;
-      const startKm = await getShiftStartKm(activeShiftId);
+      const shiftId = activeShiftId ?? (await resolveShiftId());
+      if (shiftId === null) return;
+      const startKm = await getShiftStartKm(shiftId);
       if (startKm !== null) setKmInicial(startKm);
+
+      // Carrega pontos do serviço em execução ou do banco
+      const tracking = locationTrackingService.getState();
+      let pointsToUse: LocationPoint[] = [];
+      let dist = 0;
+
+      if (tracking.isTracking && tracking.shiftId === shiftId && tracking.points.length > 0) {
+        pointsToUse = tracking.points;
+        dist = tracking.distanceKm;
+      } else {
+        const shift = await getShiftById(shiftId);
+        if (shift?.route_polyline) {
+          try {
+            const parsed = JSON.parse(shift.route_polyline);
+            if (Array.isArray(parsed)) {
+              pointsToUse = parsed;
+              for (let i = 1; i < parsed.length; i++) {
+                dist += calculateDistanceKm(
+                  parsed[i - 1].latitude,
+                  parsed[i - 1].longitude,
+                  parsed[i].latitude,
+                  parsed[i].longitude
+                );
+              }
+            }
+          } catch {
+            // Ignora erro de parse
+          }
+        }
+      }
+
+      setRoutePoints(pointsToUse);
+      setTrackedDistanceKm(dist);
+
+      const effectiveStartKm = startKm ?? 0;
+      const suggested = Math.round(effectiveStartKm + dist);
+      setKmFinal(String(suggested));
+
+      // Se houver pontos ou distância rastreada, abre o resumo com mapa automaticamente
+      if (pointsToUse.length > 0 || dist > 0.1) {
+        setRouteModalVisible(true);
+      }
     }
     carregarDadosTurno();
   }, [activeShiftId]);
@@ -166,7 +218,19 @@ export default function FecharDiaScreen() {
         }))
         .filter((ride) => ride.amount > 0 && Number.isFinite(ride.rideCount) && ride.rideCount > 0);
 
-      await closeShiftWithRides(shiftId, dataHoraFim, kmFinalNum, ridesPayload);
+      await closeShiftWithRides(
+        shiftId,
+        dataHoraFim,
+        kmFinalNum,
+        ridesPayload,
+        routePoints.length > 0 ? JSON.stringify(routePoints) : undefined
+      );
+
+      try {
+        await locationTrackingService.stopTracking();
+      } catch (trackErr) {
+        logger.warn({ context: 'FecharDia.salvarNoBanco', message: 'Erro ao parar rastreamento GPS', error: trackErr });
+      }
 
       await atualizarDados();
       const horasTrabalhadas = timeRange?.start_time
@@ -198,14 +262,26 @@ export default function FecharDiaScreen() {
         </View>
 
         <View style={styles.card}>
-          <Text style={styles.sectionTitle}>🚗 Rodagem</Text>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+            <Text style={styles.sectionTitle}>🚗 Rodagem</Text>
+            <TouchableOpacity
+              style={styles.mapReviewButton}
+              onPress={() => setRouteModalVisible(true)}
+              activeOpacity={0.7}
+            >
+              <Ionicons name="map-outline" size={16} color={colors.primary} style={{ marginRight: 4 }} />
+              <Text style={styles.mapReviewButtonText}>
+                {routePoints.length > 0 ? `Ver Rota (+${trackedDistanceKm.toFixed(1)} km)` : 'Conferir no Mapa'}
+              </Text>
+            </TouchableOpacity>
+          </View>
           <View style={styles.rowInput}>
             <View style={styles.flex1}>
               <Text style={styles.labelSmall}>Início</Text>
-              <Text style={styles.staticValue}>{kmInicial}</Text>
+              <Text style={styles.staticValue}>{kmInicial.toLocaleString('pt-BR')} km</Text>
             </View>
             <View style={styles.flex1}>
-              <Text style={styles.labelSmall}>Final</Text>
+              <Text style={styles.labelSmall}>Final (Hodômetro)</Text>
               <TextInput
                 style={styles.inputKm}
                 value={kmFinal}
@@ -216,7 +292,14 @@ export default function FecharDiaScreen() {
               />
             </View>
           </View>
-          <Text style={styles.resultText}>Total: {getRodagem()} Km</Text>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 8 }}>
+            <Text style={styles.resultText}>Total: {getRodagem()} Km</Text>
+            {trackedDistanceKm > 0 && (
+              <Text style={[styles.resultText, { color: colors.primary, fontWeight: 'bold' }]}>
+                GPS: +{trackedDistanceKm.toFixed(1)} Km
+              </Text>
+            )}
+          </View>
         </View>
 
         <View>
@@ -297,6 +380,20 @@ export default function FecharDiaScreen() {
         ))}
       </BaseModal>
 
+      <RouteSummaryModal
+        visible={routeModalVisible}
+        onClose={() => setRouteModalVisible(false)}
+        onConfirm={(confirmedKm) => {
+          setKmFinal(String(confirmedKm));
+          setRouteModalVisible(false);
+        }}
+        kmInicial={kmInicial}
+        distanciaGpsKm={trackedDistanceKm}
+        routeCoordinates={routePoints}
+        title="Conferir Trajeto e Km Final"
+        confirmText="Confirmar Km e Continuar"
+      />
+
       <View style={styles.spacer} />
     </ScrollView>
   );
@@ -332,6 +429,21 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     padding: 15,
     marginBottom: 20,
+  },
+  mapReviewButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.primary + '1A',
+    paddingVertical: 5,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: colors.primary + '4D',
+  },
+  mapReviewButtonText: {
+    color: colors.primary,
+    fontSize: 12,
+    fontWeight: 'bold',
   },
   flex1: {
     flex: 1,

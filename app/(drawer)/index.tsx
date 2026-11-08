@@ -1,19 +1,29 @@
 import DashboardCard from '@/components/DashboardCard';
+import PendingShiftsAlert from '@/components/PendingShiftsAlert';
+import RouteSummaryModal from '@/components/RouteSummaryModal';
 import { colors } from '@/constants/AppColors';
 import { useData } from '@/contexts/DataContext';
 import {
+  completePasseioShift,
   getMaintenanceReminders,
+  getOpenShift,
+  insertShift,
   MaintenanceReminder,
 } from '@/database/services';
+import { useLocationTracking } from '@/hooks/useLocationTracking';
+import { LocationPoint } from '@/utils/locationTracking';
 import { computeMaintenanceForecast } from '@/utils/maintenanceForecast';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useState } from 'react';
 import {
+  Alert,
+  Modal,
   ScrollView,
   StatusBar,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -36,9 +46,42 @@ function DashboardPasseio() {
   const { dados, veiculoAtivo, atualizarDados } = useData();
   const [alertasManutencao, setAlertasManutencao] = useState<MaintenanceReminder[]>([]);
 
+  // Rastreamento Manual em Primeiro Plano (Passeio)
+  const { isTracking, distanceKm, startKm: trackingStartKm, startTracking, stopTracking } = useLocationTracking();
+  const [activeShiftPasseioId, setActiveShiftPasseioId] = useState<number | null>(null);
+  const [startModalVisible, setStartModalVisible] = useState(false);
+  const [kmConfirmInput, setKmConfirmInput] = useState('');
+  const [summaryModalVisible, setSummaryModalVisible] = useState(false);
+  const [summaryKmInicial, setSummaryKmInicial] = useState(0);
+  const [summaryDistanciaGps, setSummaryDistanciaGps] = useState(0);
+  const [summaryCoordinates, setSummaryCoordinates] = useState<LocationPoint[]>([]);
+  const [isSavingSummary, setIsSavingSummary] = useState(false);
+
   useFocusEffect(
     useCallback(() => {
       void atualizarDados();
+
+      // Verifica se há turno/deslocamento de passeio em andamento
+      if (veiculoAtivo?.id) {
+        getOpenShift(veiculoAtivo.id).then((openShift) => {
+          if (openShift && (openShift.car_function === 'passeio' || !openShift.car_function)) {
+            setActiveShiftPasseioId(openShift.id);
+            if (!isTracking) {
+              let existingPoints: LocationPoint[] = [];
+              if (openShift.route_polyline) {
+                try {
+                  const parsed = JSON.parse(openShift.route_polyline);
+                  if (Array.isArray(parsed)) existingPoints = parsed;
+                } catch {}
+              }
+              void startTracking(openShift.id, openShift.start_km, existingPoints).catch(() => {});
+            }
+          } else if (!isTracking) {
+            setActiveShiftPasseioId(null);
+          }
+        }).catch(() => {});
+      }
+
       getMaintenanceReminders(veiculoAtivo?.id)
         .then((reminders) => {
           const kmAtual = dados.kmAtual || veiculoAtivo?.km_atual || 0;
@@ -59,8 +102,70 @@ function DashboardPasseio() {
           setAlertasManutencao(proximas);
         })
         .catch(() => {});
-    }, [atualizarDados, dados.kmAtual, veiculoAtivo])
+    }, [atualizarDados, dados.kmAtual, veiculoAtivo, isTracking, startTracking])
   );
+
+  const handleIniciarDeslocamentoPrompt = () => {
+    const currentKm = dados.kmAtual || veiculoAtivo?.km_atual || 0;
+    setKmConfirmInput(String(currentKm));
+    setStartModalVisible(true);
+  };
+
+  const handleConfirmarInicioDeslocamento = async () => {
+    const kmNum = parseInt(kmConfirmInput, 10);
+    if (!Number.isFinite(kmNum) || kmNum <= 0) {
+      Alert.alert('Valor inválido', 'Digite uma quilometragem inicial numérica maior que zero.');
+      return;
+    }
+
+    try {
+      const shiftId = await insertShift(new Date().toISOString(), kmNum, veiculoAtivo?.id, {
+        status: 'pending',
+        carFunction: 'passeio',
+      });
+      setActiveShiftPasseioId(shiftId);
+      setStartModalVisible(false);
+      await startTracking(shiftId, kmNum);
+      await atualizarDados();
+      Alert.alert('Deslocamento Iniciado! 📍', 'O GPS está gravando sua rota em primeiro plano.');
+    } catch (error) {
+      Alert.alert('Erro', error instanceof Error ? error.message : 'Falha ao iniciar deslocamento.');
+    }
+  };
+
+  const handleFinalizarDeslocamento = async () => {
+    try {
+      const res = await stopTracking();
+      const currentStartKm = res.startKm || dados.kmAtual || veiculoAtivo?.km_atual || 0;
+      setSummaryKmInicial(currentStartKm);
+      setSummaryDistanciaGps(res.distanceKm);
+      setSummaryCoordinates(res.points);
+      setSummaryModalVisible(true);
+    } catch (error) {
+      Alert.alert('Erro', 'Não foi possível finalizar a gravação GPS.');
+    }
+  };
+
+  const handleConfirmarResumoPasseio = async (confirmedKm: number) => {
+    if (!activeShiftPasseioId) return;
+    setIsSavingSummary(true);
+    try {
+      await completePasseioShift(
+        activeShiftPasseioId,
+        confirmedKm,
+        new Date().toISOString(),
+        summaryCoordinates.length > 0 ? JSON.stringify(summaryCoordinates) : undefined
+      );
+      setActiveShiftPasseioId(null);
+      setSummaryModalVisible(false);
+      await atualizarDados();
+      Alert.alert('Sucesso! 🎉', `Deslocamento registrado! O hodômetro foi atualizado para ${confirmedKm.toLocaleString('pt-BR')} km.`);
+    } catch (error) {
+      Alert.alert('Erro ao salvar', error instanceof Error ? error.message : 'Falha ao salvar deslocamento.');
+    } finally {
+      setIsSavingSummary(false);
+    }
+  };
 
   const custoMes = (dados.gastosCarro + dados.gastosPessoais).toFixed(2);
   const insets = useSafeAreaInsets();
@@ -74,6 +179,50 @@ function DashboardPasseio() {
           {veiculoAtivo?.car_model ?? 'Meu Veículo'}
         </Text>
         <Text style={stylesPasseio.sub}>Dashboard de Passeio</Text>
+      </View>
+
+      {/* Alerta de Deslocamentos Pendentes (Classificação) */}
+      <PendingShiftsAlert onUpdated={atualizarDados} />
+
+      {/* Rastreamento Manual de Deslocamento (Passeio) */}
+      <View style={stylesPasseio.tripCardContainer}>
+        {activeShiftPasseioId === null ? (
+          <TouchableOpacity
+            style={stylesPasseio.startTripBtn}
+            onPress={handleIniciarDeslocamentoPrompt}
+            activeOpacity={0.8}
+          >
+            <Ionicons name="navigate-circle" size={32} color={colors.textOnPrimary} />
+            <View style={{ marginLeft: 12, flex: 1 }}>
+              <Text style={stylesPasseio.startTripBtnTitle}>INICIAR DESLOCAMENTO</Text>
+              <Text style={stylesPasseio.startTripBtnSub}>Rastrear trajeto e calcular Km via GPS</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={20} color={colors.textOnPrimary} />
+          </TouchableOpacity>
+        ) : (
+          <View style={stylesPasseio.activeTripCard}>
+            <View style={stylesPasseio.activeTripHeader}>
+              <View style={stylesPasseio.recordingBadge}>
+                <View style={stylesPasseio.pulsingDot} />
+                <Text style={stylesPasseio.recordingBadgeText}>GRAVANDO ROTA GPS</Text>
+              </View>
+              <Text style={stylesPasseio.activeTripKm}>+{distanceKm.toFixed(2)} km</Text>
+            </View>
+
+            <Text style={stylesPasseio.activeTripDesc}>
+              Início: {trackingStartKm || (dados.kmAtual || veiculoAtivo?.km_atual || 0)} km • Odômetro sugerido: {Math.round((trackingStartKm || (dados.kmAtual || 0)) + distanceKm)} km
+            </Text>
+
+            <TouchableOpacity
+              style={stylesPasseio.stopTripBtn}
+              onPress={handleFinalizarDeslocamento}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="stop-circle-outline" size={24} color={colors.text} style={{ marginRight: 8 }} />
+              <Text style={stylesPasseio.stopTripBtnText}>FINALIZAR DESLOCAMENTO</Text>
+            </TouchableOpacity>
+          </View>
+        )}
       </View>
 
       {/* Saúde do veículo */}
@@ -154,6 +303,64 @@ function DashboardPasseio() {
           <Text style={[stylesPasseio.actionBtnText, { color: colors.text }]}>DESPESAS</Text>
         </TouchableOpacity>
       </View>
+
+      {/* Modal Confirmação de Km Inicial */}
+      <Modal
+        visible={startModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setStartModalVisible(false)}
+      >
+        <View style={stylesPasseio.modalBackdrop}>
+          <View style={stylesPasseio.modalCard}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 8 }}>
+              <Ionicons name="navigate" size={22} color={colors.primary} style={{ marginRight: 8 }} />
+              <Text style={stylesPasseio.modalTitle}>Iniciar Deslocamento</Text>
+            </View>
+            <Text style={stylesPasseio.modalSubtitle}>
+              Confirme a quilometragem atual marcada no painel do veículo:
+            </Text>
+
+            <TextInput
+              style={stylesPasseio.kmInputModal}
+              value={kmConfirmInput}
+              onChangeText={setKmConfirmInput}
+              keyboardType="numeric"
+              selectTextOnFocus
+              placeholder="00000"
+              placeholderTextColor={colors.muted}
+            />
+
+            <View style={stylesPasseio.modalActions}>
+              <TouchableOpacity
+                style={stylesPasseio.modalCancelBtn}
+                onPress={() => setStartModalVisible(false)}
+              >
+                <Text style={stylesPasseio.modalCancelBtnText}>Cancelar</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={stylesPasseio.modalConfirmBtn}
+                onPress={handleConfirmarInicioDeslocamento}
+              >
+                <Text style={stylesPasseio.modalConfirmBtnText}>Iniciar GPS</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal de Resumo com Mapa */}
+      <RouteSummaryModal
+        visible={summaryModalVisible}
+        onClose={() => setSummaryModalVisible(false)}
+        onConfirm={handleConfirmarResumoPasseio}
+        kmInicial={summaryKmInicial}
+        distanciaGpsKm={summaryDistanciaGps}
+        routeCoordinates={summaryCoordinates}
+        title="Resumo do Deslocamento"
+        confirmText="Confirmar e Salvar Km"
+        isSaving={isSavingSummary}
+      />
     </ScrollView>
   );
 }
@@ -163,6 +370,148 @@ const stylesPasseio = StyleSheet.create({
   header: { marginTop: 8, marginBottom: 16 },
   greeting: { color: colors.text, fontSize: 24, fontWeight: 'bold' },
   sub: { color: colors.textSecondary, fontSize: 14 },
+  tripCardContainer: {
+    marginBottom: 16,
+  },
+  startTripBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.primary,
+    padding: 16,
+    borderRadius: 14,
+    elevation: 3,
+  },
+  startTripBtnTitle: {
+    color: colors.textOnPrimary,
+    fontSize: 16,
+    fontWeight: 'bold',
+  },
+  startTripBtnSub: {
+    color: colors.textOnPrimary + 'CC',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  activeTripCard: {
+    backgroundColor: colors.surface,
+    borderRadius: 14,
+    padding: 16,
+    borderWidth: 1.5,
+    borderColor: colors.primary,
+  },
+  activeTripHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 8,
+  },
+  recordingBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.danger + '20',
+    paddingVertical: 4,
+    paddingHorizontal: 8,
+    borderRadius: 6,
+  },
+  pulsingDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: colors.danger,
+    marginRight: 6,
+  },
+  recordingBadgeText: {
+    color: colors.danger,
+    fontSize: 11,
+    fontWeight: 'bold',
+  },
+  activeTripKm: {
+    color: colors.primary,
+    fontSize: 20,
+    fontWeight: 'bold',
+  },
+  activeTripDesc: {
+    color: colors.textSecondary,
+    fontSize: 12,
+    marginBottom: 14,
+  },
+  stopTripBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.danger,
+    padding: 14,
+    borderRadius: 10,
+  },
+  stopTripBtnText: {
+    color: colors.text,
+    fontSize: 15,
+    fontWeight: 'bold',
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.75)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
+  modalCard: {
+    width: '100%',
+    backgroundColor: colors.surface,
+    borderRadius: 16,
+    padding: 20,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  modalTitle: {
+    color: colors.text,
+    fontSize: 18,
+    fontWeight: 'bold',
+  },
+  modalSubtitle: {
+    color: colors.textSecondary,
+    fontSize: 14,
+    marginTop: 6,
+    marginBottom: 16,
+    lineHeight: 20,
+  },
+  kmInputModal: {
+    backgroundColor: colors.inputBackground,
+    color: colors.text,
+    borderRadius: 10,
+    padding: 14,
+    fontSize: 22,
+    fontWeight: 'bold',
+    textAlign: 'center',
+    borderWidth: 1,
+    borderColor: colors.primary,
+    marginBottom: 20,
+  },
+  modalActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 12,
+  },
+  modalCancelBtn: {
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    borderRadius: 8,
+  },
+  modalCancelBtnText: {
+    color: colors.textSecondary,
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  modalConfirmBtn: {
+    backgroundColor: colors.primary,
+    paddingVertical: 12,
+    paddingHorizontal: 20,
+    borderRadius: 8,
+  },
+  modalConfirmBtnText: {
+    color: colors.textOnPrimary,
+    fontSize: 15,
+    fontWeight: 'bold',
+  },
   card: {
     backgroundColor: colors.surface,
     borderRadius: 14,
@@ -201,8 +550,9 @@ const stylesPasseio = StyleSheet.create({
 function DashboardTrabalho() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { dados, getCustoPorKm, turnoAbertoId, atualizarDados } = useData();
+  const { dados, getCustoPorKm, turnoAbertoId, atualizarDados, veiculoAtivo } = useData();
   const [nomeMotorista, setNomeMotorista] = useState('');
+  const { isTracking, distanceKm, startTracking } = useLocationTracking();
 
   useFocusEffect(
     useCallback(() => {
@@ -210,7 +560,23 @@ function DashboardTrabalho() {
         getAllSettings().then((s) => setNomeMotorista(s['driver_name'] || ''));
       });
       void atualizarDados();
-    }, [atualizarDados])
+
+      // Se há um turno aberto e o GPS não estava ativo, retoma o rastreamento
+      if (turnoAbertoId && !isTracking) {
+        getOpenShift(veiculoAtivo?.id).then((openShift) => {
+          if (openShift && openShift.id === turnoAbertoId) {
+            let existingPoints: LocationPoint[] = [];
+            if (openShift.route_polyline) {
+              try {
+                const parsed = JSON.parse(openShift.route_polyline);
+                if (Array.isArray(parsed)) existingPoints = parsed;
+              } catch {}
+            }
+            void startTracking(openShift.id, openShift.start_km, existingPoints).catch(() => {});
+          }
+        }).catch(() => {});
+      }
+    }, [atualizarDados, turnoAbertoId, isTracking, startTracking, veiculoAtivo?.id])
   );
 
   const custoKm = getCustoPorKm ? getCustoPorKm() : '0.00';
@@ -279,6 +645,9 @@ function DashboardTrabalho() {
         </View>
       </View>
 
+      {/* Alerta de Deslocamentos Pendentes (Classificação) */}
+      <PendingShiftsAlert onUpdated={atualizarDados} />
+
       <View style={styles.mainContent}>
         <View style={styles.grid}>
           <DashboardCard
@@ -315,6 +684,15 @@ function DashboardTrabalho() {
       </View>
 
       <View style={styles.actionsContainer}>
+        {Boolean(turnoAbertoId && isTracking) && (
+          <View style={styles.liveGpsBadge}>
+            <View style={styles.pulsingDotLive} />
+            <Text style={styles.liveGpsText}>
+              GPS Gravando Turno: +{distanceKm.toFixed(1)} km
+            </Text>
+          </View>
+        )}
+
         {!turnoAbertoId ? (
           <TouchableOpacity
             style={[styles.actionButton, styles.actionPrimary]}
@@ -405,4 +783,27 @@ const styles = StyleSheet.create({
   actionButtonText: { color: colors.textOnPrimary, fontSize: 18, fontWeight: 'bold', textTransform: 'uppercase' },
   actionButtonTextSmall: { fontSize: 16 },
   actionButtonTextLight: { color: colors.text },
+  liveGpsBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: colors.primary + '80',
+    alignSelf: 'flex-start',
+  },
+  pulsingDotLive: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: colors.primary,
+    marginRight: 8,
+  },
+  liveGpsText: {
+    color: colors.primary,
+    fontSize: 13,
+    fontWeight: 'bold',
+  },
 });
