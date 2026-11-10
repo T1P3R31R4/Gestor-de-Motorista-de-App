@@ -1,6 +1,7 @@
 import { colors } from '@/constants/AppColors';
+import { downsampleCoordinates } from '@/utils/distance';
 import { Ionicons } from '@expo/vector-icons';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -48,26 +49,50 @@ export default function RouteSummaryModal({
   visible,
   onClose,
   onConfirm,
-  kmInicial,
-  distanciaGpsKm,
-  routeCoordinates,
+  kmInicial = 0,
+  distanciaGpsKm = 0,
+  routeCoordinates = [],
   title = 'Resumo do Deslocamento',
   confirmText = 'Confirmar e Finalizar',
   isSaving = false,
 }: RouteSummaryModalProps) {
   const insets = useSafeAreaInsets();
-  const suggestedKm = Math.round(kmInicial + Math.max(distanciaGpsKm, 0));
+  const mapRef = useRef<any>(null);
+
+  // Sanitiza coordenadas (remove nulos, zeros ou NaNs)
+  const validCoords = useMemo(() => {
+    if (!Array.isArray(routeCoordinates)) return [];
+    return routeCoordinates.filter(
+      (p) =>
+        p &&
+        typeof p.latitude === 'number' &&
+        !isNaN(p.latitude) &&
+        typeof p.longitude === 'number' &&
+        !isNaN(p.longitude) &&
+        (p.latitude !== 0 || p.longitude !== 0)
+    );
+  }, [routeCoordinates]);
+
+  // Reduz densidade para renderização suave e sem OOM no MapView
+  const displayCoords = useMemo(() => {
+    return downsampleCoordinates(validCoords, 400);
+  }, [validCoords]);
+
+  const effectiveDist = Math.max(Number.isFinite(distanciaGpsKm) ? distanciaGpsKm : 0, 0);
+  const effectiveStartKm = Number.isFinite(kmInicial) ? kmInicial : 0;
+  const suggestedKm = Math.round(effectiveStartKm + effectiveDist);
   const [kmFinalInput, setKmFinalInput] = useState<string>(String(suggestedKm));
 
   useEffect(() => {
     if (visible) {
-      setKmFinalInput(String(suggestedKm));
+      const calculated = Math.round(effectiveStartKm + effectiveDist);
+      setKmFinalInput(String(calculated > 0 ? calculated : effectiveStartKm));
     }
-  }, [visible, suggestedKm]);
+  }, [visible, effectiveStartKm, effectiveDist]);
 
   // Calcula a bounding box para enquadrar a rota percorrida no mapa
   const initialRegion = useMemo(() => {
-    if (!routeCoordinates || routeCoordinates.length === 0) {
+    if (displayCoords.length === 0) {
       return {
         latitude: -23.5505,
         longitude: -46.6333,
@@ -76,12 +101,12 @@ export default function RouteSummaryModal({
       };
     }
 
-    let minLat = routeCoordinates[0].latitude;
-    let maxLat = routeCoordinates[0].latitude;
-    let minLng = routeCoordinates[0].longitude;
-    let maxLng = routeCoordinates[0].longitude;
+    let minLat = displayCoords[0].latitude;
+    let maxLat = displayCoords[0].latitude;
+    let minLng = displayCoords[0].longitude;
+    let maxLng = displayCoords[0].longitude;
 
-    for (const point of routeCoordinates) {
+    for (const point of displayCoords) {
       minLat = Math.min(minLat, point.latitude);
       maxLat = Math.max(maxLat, point.latitude);
       minLng = Math.min(minLng, point.longitude);
@@ -99,14 +124,44 @@ export default function RouteSummaryModal({
       latitudeDelta: latDelta,
       longitudeDelta: lngDelta,
     };
-  }, [routeCoordinates]);
+  }, [displayCoords]);
 
-  const parsedFinalKm = parseInt(kmFinalInput, 10) || kmInicial;
-  const rodagemCalculada = Math.max(0, parsedFinalKm - kmInicial);
+  // Ajusta o zoom do mapa automaticamente ao abrir com as coordenadas reais
+  useEffect(() => {
+    if (visible && displayCoords.length > 0 && mapRef.current) {
+      const timer = setTimeout(() => {
+        try {
+          if (displayCoords.length >= 2) {
+            mapRef.current.fitToCoordinates(displayCoords, {
+              edgePadding: { top: 50, right: 50, bottom: 50, left: 50 },
+              animated: true,
+            });
+          } else if (displayCoords.length === 1) {
+            mapRef.current.animateToRegion(
+              {
+                latitude: displayCoords[0].latitude,
+                longitude: displayCoords[0].longitude,
+                latitudeDelta: 0.015,
+                longitudeDelta: 0.015,
+              },
+              500
+            );
+          }
+        } catch {
+          // Ignora falha de animação se o componente nativo estiver carregando
+        }
+      }, 350);
+
+      return () => clearTimeout(timer);
+    }
+  }, [visible, displayCoords]);
+
+  const parsedFinalKm = parseInt(kmFinalInput, 10) || effectiveStartKm;
+  const rodagemCalculada = Math.max(0, parsedFinalKm - effectiveStartKm);
 
   const handleAdjustKm = (delta: number) => {
     const current = parseInt(kmFinalInput, 10) || suggestedKm;
-    const updated = Math.max(kmInicial, current + delta);
+    const updated = Math.max(effectiveStartKm, current + delta);
     setKmFinalInput(String(updated));
   };
 
@@ -117,10 +172,10 @@ export default function RouteSummaryModal({
       return;
     }
 
-    if (finalKmNum < kmInicial) {
+    if (finalKmNum < effectiveStartKm) {
       Alert.alert(
         'Quilometragem Inválida',
-        `A Km final (${finalKmNum}) não pode ser menor que a Km inicial (${kmInicial}).`
+        `A Km final (${finalKmNum}) não pode ser menor que a Km inicial (${effectiveStartKm}).`
       );
       return;
     }
@@ -146,39 +201,44 @@ export default function RouteSummaryModal({
         <ScrollView style={styles.content} contentContainerStyle={styles.contentContainer}>
           {/* Mapa do Trajeto */}
           <View style={styles.mapContainer}>
-            {Platform.OS !== 'web' && MapView && routeCoordinates.length > 0 ? (
+            {Platform.OS !== 'web' && MapView && displayCoords.length > 0 ? (
               <MapView
+                ref={mapRef}
                 style={styles.map}
                 initialRegion={initialRegion}
                 showsUserLocation={false}
                 showsCompass
               >
-                <Polyline
-                  coordinates={routeCoordinates}
-                  strokeColor={colors.primary}
-                  strokeWidth={4}
-                />
+                {displayCoords.length >= 2 && (
+                  <Polyline
+                    coordinates={displayCoords}
+                    strokeColor={colors.primary}
+                    strokeWidth={4}
+                  />
+                )}
                 <Marker
-                  coordinate={routeCoordinates[0]}
+                  coordinate={displayCoords[0]}
                   title="Início"
                   pinColor="green"
                 />
-                <Marker
-                  coordinate={routeCoordinates[routeCoordinates.length - 1]}
-                  title="Fim"
-                  pinColor="red"
-                />
+                {displayCoords.length >= 2 && (
+                  <Marker
+                    coordinate={displayCoords[displayCoords.length - 1]}
+                    title="Fim"
+                    pinColor="red"
+                  />
+                )}
               </MapView>
             ) : (
               <View style={styles.mapFallback}>
                 <Ionicons name="map-outline" size={44} color={colors.primary} />
                 <Text style={styles.mapFallbackText}>
-                  {routeCoordinates.length > 0
-                    ? `${routeCoordinates.length} pontos de GPS capturados`
+                  {displayCoords.length > 0
+                    ? `${displayCoords.length} pontos de GPS capturados`
                     : 'Trajeto registrado via odômetro'}
                 </Text>
                 <Text style={styles.mapFallbackSub}>
-                  Distância GPS calculada: +{distanciaGpsKm.toFixed(1)} km
+                  Distância GPS calculada: +{effectiveDist.toFixed(1)} km
                 </Text>
               </View>
             )}

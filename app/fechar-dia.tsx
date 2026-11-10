@@ -65,20 +65,24 @@ export default function FecharDiaScreen() {
       const startKm = await getShiftStartKm(shiftId);
       if (startKm !== null) setKmInicial(startKm);
 
-      // Carrega pontos do serviço em execução ou do banco
+      // Carrega pontos do serviço em execução, da última viagem finalizada ou do banco
       const tracking = locationTrackingService.getState();
+      const lastTrip = locationTrackingService.getLastFinishedTrip();
       let pointsToUse: LocationPoint[] = [];
       let dist = 0;
 
-      if (tracking.isTracking && tracking.shiftId === shiftId && tracking.points.length > 0) {
+      if (tracking.points.length > 0 && (tracking.shiftId === shiftId || !tracking.shiftId)) {
         pointsToUse = tracking.points;
         dist = tracking.distanceKm;
+      } else if (lastTrip && lastTrip.points.length > 0 && (lastTrip.shiftId === shiftId || !lastTrip.shiftId)) {
+        pointsToUse = lastTrip.points;
+        dist = lastTrip.distanceKm;
       } else {
         const shift = await getShiftById(shiftId);
         if (shift?.route_polyline) {
           try {
             const parsed = JSON.parse(shift.route_polyline);
-            if (Array.isArray(parsed)) {
+            if (Array.isArray(parsed) && parsed.length > 0) {
               pointsToUse = parsed;
               for (let i = 1; i < parsed.length; i++) {
                 dist += calculateDistanceKm(

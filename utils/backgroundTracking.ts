@@ -12,8 +12,9 @@ import {
   updateShiftStatus,
 } from '@/database/services';
 import { isBlackoutActive } from '@/utils/blackoutRules';
-import { calculateDistanceKm } from '@/utils/distance';
+import { calculateDistanceKm, downsampleCoordinates } from '@/utils/distance';
 import { locationTrackingService, type LocationPoint } from '@/utils/locationTracking';
+import { requestCascadingTrackingPermissions } from '@/utils/trackingPermissions';
 import { logger } from '@/utils/logger';
 import * as Location from 'expo-location';
 import * as Notifications from 'expo-notifications';
@@ -284,9 +285,12 @@ TaskManager.defineTask(GHOST_LOCATION_TASK, async ({ data, error }) => {
         );
       }
 
-      // Adiciona ponto se for o primeiro ou houver deslocamento real (> 5 metros)
-      if (!lastPoint || addedDistance >= 0.005) {
+      // Adiciona ponto se for o primeiro ou houver deslocamento real (> 15 metros)
+      if (!lastPoint || addedDistance >= 0.015) {
         points.push(newPoint);
+        if (points.length >= 600) {
+          points = downsampleCoordinates(points, 300);
+        }
         await updateShiftRoute(activeShiftId, JSON.stringify(points));
       }
 
@@ -341,13 +345,17 @@ export async function startGhostTrackingService(): Promise<void> {
   const hasStarted = await Location.hasStartedLocationUpdatesAsync(GHOST_LOCATION_TASK).catch(() => false);
   if (hasStarted) return;
 
-  const { status: bgStatus } = await Location.getBackgroundPermissionsAsync().catch(() => ({ status: 'denied' }));
-  if (bgStatus !== 'granted') {
-    const req = await Location.requestBackgroundPermissionsAsync().catch(() => ({ status: 'denied' }));
-    if (req.status !== 'granted') {
-      logger.warn({ context: 'startGhostTrackingService', message: 'Permissão de background location negada.' });
-      return;
-    }
+  const perms = await requestCascadingTrackingPermissions({
+    requireBackground: true,
+    showRationaleAlert: false,
+  });
+
+  if (!perms.foregroundGranted || !perms.backgroundGranted) {
+    logger.warn({
+      context: 'startGhostTrackingService',
+      message: 'Permissões necessárias para rastreamento em segundo plano não foram concedidas.',
+    });
+    return;
   }
 
   await Location.startLocationUpdatesAsync(GHOST_LOCATION_TASK, {

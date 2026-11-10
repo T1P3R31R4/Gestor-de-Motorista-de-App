@@ -15,6 +15,7 @@ import {
 } from '@/database/services';
 import { formatTimeInput, isValidTime } from '@/utils/blackoutRules';
 import { syncGhostTrackingState } from '@/utils/backgroundTracking';
+import { requestCascadingTrackingPermissions } from '@/utils/trackingPermissions';
 import { logger } from '@/utils/logger';
 import { parseMoney } from '@/utils/parseMoney';
 import { Ionicons } from '@expo/vector-icons';
@@ -93,6 +94,27 @@ export default function ConfiguracoesScreen() {
 
   const handleToggleTrackingAuto = async (value: boolean) => {
     try {
+      if (value) {
+        const perms = await requestCascadingTrackingPermissions({
+          requireBackground: true,
+          showRationaleAlert: true,
+        });
+
+        if (!perms.foregroundGranted) {
+          setTrackingAuto(false);
+          return;
+        }
+
+        if (!perms.backgroundGranted) {
+          Alert.alert(
+            'Permissão em Segundo Plano Não Concedida',
+            'Para que o rastreamento automático funcione com o celular bloqueado ou fora do app, selecione "Permitir o tempo todo" na permissão de localização. O rastreamento automático permanecerá desativado.'
+          );
+          setTrackingAuto(false);
+          return;
+        }
+      }
+
       await setTrackingAutoEnabled(value);
       setTrackingAuto(value);
       await syncGhostTrackingState().catch(() => {});

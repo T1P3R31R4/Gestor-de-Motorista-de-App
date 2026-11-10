@@ -1,10 +1,11 @@
 import { updateShiftRoute } from '@/database/services';
-import { calculateDistanceKm } from '@/utils/distance';
+import { calculateDistanceKm, downsampleCoordinates } from '@/utils/distance';
 import { logger } from '@/utils/logger';
+import { requestCascadingTrackingPermissions } from '@/utils/trackingPermissions';
 import * as Location from 'expo-location';
 import * as Notifications from 'expo-notifications';
 
-export { calculateDistanceKm };
+export { calculateDistanceKm, downsampleCoordinates };
 
 export interface LocationPoint {
   latitude: number;
@@ -24,6 +25,16 @@ export interface TrackingState {
   lastMovementTime: number | null;
 }
 
+export interface FinishedTripSummary {
+  shiftId: number | null;
+  points: LocationPoint[];
+  distanceKm: number;
+  startKm: number;
+  suggestedKm: number;
+  durationSeconds: number;
+  completedAt: number;
+}
+
 // Configuração do gerenciador de notificações no foreground
 try {
   Notifications.setNotificationHandler({
@@ -40,7 +51,9 @@ try {
 }
 
 const INACTIVITY_THRESHOLD_MS = 5 * 60 * 1000; // 5 minutos de inatividade
-const MIN_DISTANCE_DELTA_KM = 0.005; // 5 metros mínimos para acumular distância (evita jitter do GPS)
+const MIN_DISTANCE_RECORD_KM = 0.015; // 15 metros mínimos para registrar ponto no array
+const MIN_JITTER_DISTANCE_KM = 0.005; // 5 metros mínimos para acumular distância
+const MAX_STORED_POINTS = 600; // Limite máximo de pontos em memória (evita OOM no A30)
 
 class LocationTrackingService {
   private state: TrackingState = {
@@ -54,14 +67,20 @@ class LocationTrackingService {
     lastMovementTime: null,
   };
 
+  private lastFinishedTrip: FinishedTripSummary | null = null;
   private subscription: Location.LocationSubscription | null = null;
   private inactivityTimer: ReturnType<typeof setInterval> | null = null;
   private inactivityNotified = false;
   private listeners: Set<(state: TrackingState) => void> = new Set();
   private pointsSinceLastDbSave = 0;
+  private wasMoving = false;
 
   public getState(): TrackingState {
     return { ...this.state, points: [...this.state.points] };
+  }
+
+  public getLastFinishedTrip(): FinishedTripSummary | null {
+    return this.lastFinishedTrip ? { ...this.lastFinishedTrip, points: [...this.lastFinishedTrip.points] } : null;
   }
 
   public subscribe(listener: (state: TrackingState) => void): () => void {
@@ -92,24 +111,26 @@ class LocationTrackingService {
       await this.stopTracking();
     }
 
-    const { status } = await Location.requestForegroundPermissionsAsync();
-    if (status !== 'granted') {
+    // Fluxo rigoroso de permissões em cascata (Android 11+)
+    const perms = await requestCascadingTrackingPermissions({
+      requireBackground: false,
+      showRationaleAlert: true,
+    });
+
+    if (!perms.foregroundGranted) {
       throw new Error('Permissão de localização em primeiro plano foi negada pelo usuário.');
     }
 
-    try {
-      await Notifications.requestPermissionsAsync();
-    } catch {
-      // Ignora falha de permissão de notificação se houver
-    }
+    // Sanitiza e reduz pontos iniciais se houver muitos
+    const sanitizedInitialPoints = downsampleCoordinates(initialPoints || [], 300);
 
     let initialDistance = 0;
-    for (let i = 1; i < initialPoints.length; i++) {
+    for (let i = 1; i < sanitizedInitialPoints.length; i++) {
       initialDistance += calculateDistanceKm(
-        initialPoints[i - 1].latitude,
-        initialPoints[i - 1].longitude,
-        initialPoints[i].latitude,
-        initialPoints[i].longitude
+        sanitizedInitialPoints[i - 1].latitude,
+        sanitizedInitialPoints[i - 1].longitude,
+        sanitizedInitialPoints[i].latitude,
+        sanitizedInitialPoints[i].longitude
       );
     }
 
@@ -118,7 +139,7 @@ class LocationTrackingService {
       isTracking: true,
       shiftId,
       startKm,
-      points: [...initialPoints],
+      points: [...sanitizedInitialPoints],
       distanceKm: initialDistance,
       startTime: now,
       currentSpeedKmH: 0,
@@ -126,19 +147,20 @@ class LocationTrackingService {
     };
     this.inactivityNotified = false;
     this.pointsSinceLastDbSave = 0;
+    this.wasMoving = false;
     this.notify();
 
     // Inicia a observação de localização em primeiro plano
     this.subscription = await Location.watchPositionAsync(
       {
         accuracy: Location.Accuracy.High,
-        timeInterval: 3000,
-        distanceInterval: 5,
+        timeInterval: 4000, // Intervalo equilibrado para precisão e bateria
+        distanceInterval: 10, // Notifica a cada 10 metros de deslocamento
       },
       (location) => this.handleLocationUpdate(location)
     );
 
-    // Inicia verificação periódica de inatividade (Gatilho de esquecimento)
+    // Inicia verificação periódica de inatividade
     if (this.inactivityTimer) clearInterval(this.inactivityTimer);
     this.inactivityTimer = setInterval(() => {
       this.checkInactivity();
@@ -149,8 +171,9 @@ class LocationTrackingService {
     if (!this.state.isTracking) return;
 
     const { latitude, longitude, speed } = location.coords;
-    const timestamp = location.timestamp || Date.now();
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return;
 
+    const timestamp = location.timestamp || Date.now();
     // Converte m/s para km/h
     const speedKmH = speed !== null && speed >= 0 ? speed * 3.6 : 0;
 
@@ -158,7 +181,7 @@ class LocationTrackingService {
       latitude,
       longitude,
       timestamp,
-      speed: speedKmH,
+      speed: Math.round(speedKmH * 10) / 10,
     };
 
     let addedDistance = 0;
@@ -172,13 +195,13 @@ class LocationTrackingService {
         longitude
       );
 
-      // Adiciona distância somente se o deslocamento for maior que o limiar de jitter
-      if (dist >= MIN_DISTANCE_DELTA_KM) {
+      // Só acumula distância se o deslocamento for maior que o limiar de jitter do GPS
+      if (dist >= MIN_JITTER_DISTANCE_KM) {
         addedDistance = dist;
       }
     }
 
-    const isMoving = speedKmH >= 3.0 || addedDistance > 0.02;
+    const isMoving = speedKmH >= 3.0 || addedDistance >= 0.02;
     const now = Date.now();
 
     if (isMoving) {
@@ -186,18 +209,44 @@ class LocationTrackingService {
       this.inactivityNotified = false;
     }
 
-    this.state.points.push(newPoint);
+    // =========================================================================
+    // FILTRAGEM E REDUÇÃO DE PONTOS (PREVENÇÃO DE OOM NO A30)
+    // =========================================================================
+    // Só adiciona o ponto ao array se:
+    // 1. É o primeiro ponto da rota
+    // 2. OU o deslocamento em relação ao último ponto gravado for >= 15 metros
+    // 3. OU o carro parou depois de estar em movimento (registra a parada)
+    const shouldAddPoint =
+      !lastPoint ||
+      addedDistance >= MIN_DISTANCE_RECORD_KM ||
+      (this.wasMoving && !isMoving);
+
+    this.wasMoving = isMoving;
+
+    if (shouldAddPoint) {
+      this.state.points.push(newPoint);
+      this.pointsSinceLastDbSave++;
+
+      // Se o array exceder o limite seguro de memória, reduz a densidade pela metade
+      if (this.state.points.length >= MAX_STORED_POINTS) {
+        this.state.points = downsampleCoordinates(this.state.points, 300);
+      }
+    }
+
     this.state.distanceKm += addedDistance;
     this.state.currentSpeedKmH = speedKmH;
-    this.pointsSinceLastDbSave++;
 
     // Salva no banco de dados a cada 10 novos pontos ou quando há movimento significativo
     if (this.state.shiftId && (this.pointsSinceLastDbSave >= 10 || addedDistance > 0.5)) {
       this.pointsSinceLastDbSave = 0;
-      void updateShiftRoute(this.state.shiftId, JSON.stringify(this.state.points)).catch(() => {});
+      const pointsToSave = downsampleCoordinates(this.state.points, 400);
+      void updateShiftRoute(this.state.shiftId, JSON.stringify(pointsToSave)).catch(() => {});
     }
 
-    this.notify();
+    // Só notifica React se houve inclusão de ponto ou aumento de distância
+    if (shouldAddPoint || addedDistance > 0) {
+      this.notify();
+    }
   }
 
   private async checkInactivity() {
@@ -217,7 +266,7 @@ class LocationTrackingService {
             sound: true,
             data: { action: 'finish_displacement', shiftId: this.state.shiftId },
           },
-          trigger: null, // Disparo imediato
+          trigger: null,
         });
         logger.info({ context: 'LocationTracking.checkInactivity', message: 'Lembrete de inatividade disparado com sucesso.' });
       } catch (err) {
@@ -233,9 +282,13 @@ class LocationTrackingService {
     suggestedKm: number;
     durationSeconds: number;
   }> {
-    if (this.subscription) {
-      this.subscription.remove();
-      this.subscription = null;
+    try {
+      if (this.subscription) {
+        this.subscription.remove();
+        this.subscription = null;
+      }
+    } catch (subErr) {
+      logger.warn({ context: 'LocationTracking.stopTracking', message: 'Erro ao remover subscription GPS', error: subErr });
     }
 
     if (this.inactivityTimer) {
@@ -243,19 +296,33 @@ class LocationTrackingService {
       this.inactivityTimer = null;
     }
 
+    // Captura os dados da viagem ANTES de resetar o estado da memória
     const { points, distanceKm, startKm, startTime, shiftId } = this.state;
     const durationSeconds = startTime ? Math.max(0, Math.floor((Date.now() - startTime) / 1000)) : 0;
     const suggestedKm = Math.round(startKm + distanceKm);
+    const safePoints = downsampleCoordinates(points, 400);
+
+    // Salva o resumo da última viagem finalizada para consulta de emergência
+    this.lastFinishedTrip = {
+      shiftId,
+      points: safePoints,
+      distanceKm,
+      startKm,
+      suggestedKm,
+      durationSeconds,
+      completedAt: Date.now(),
+    };
 
     // Persiste a rota final no SQLite se tivermos o turno associado
-    if (shiftId && points.length > 0) {
+    if (shiftId && safePoints.length > 0) {
       try {
-        await updateShiftRoute(shiftId, JSON.stringify(points));
-      } catch {
-        // Ignora se o turno já foi encerrado
+        await updateShiftRoute(shiftId, JSON.stringify(safePoints));
+      } catch (dbErr) {
+        logger.warn({ context: 'LocationTracking.stopTracking', message: 'Falha ao atualizar rota final no SQLite', error: dbErr });
       }
     }
 
+    // Reseta estado do serviço
     this.state = {
       isTracking: false,
       shiftId: null,
@@ -268,10 +335,11 @@ class LocationTrackingService {
     };
     this.inactivityNotified = false;
     this.pointsSinceLastDbSave = 0;
+    this.wasMoving = false;
     this.notify();
 
     return {
-      points,
+      points: safePoints,
       distanceKm,
       startKm,
       suggestedKm,

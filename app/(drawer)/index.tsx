@@ -7,12 +7,15 @@ import {
   completePasseioShift,
   getMaintenanceReminders,
   getOpenShift,
+  getShiftById,
   insertShift,
   MaintenanceReminder,
 } from '@/database/services';
 import { useLocationTracking } from '@/hooks/useLocationTracking';
-import { LocationPoint } from '@/utils/locationTracking';
+import { calculateDistanceKm, locationTrackingService, LocationPoint } from '@/utils/locationTracking';
+import { logger } from '@/utils/logger';
 import { computeMaintenanceForecast } from '@/utils/maintenanceForecast';
+import { requestCascadingTrackingPermissions } from '@/utils/trackingPermissions';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useState } from 'react';
@@ -61,12 +64,12 @@ function DashboardPasseio() {
     useCallback(() => {
       void atualizarDados();
 
-      // Verifica se há turno/deslocamento de passeio em andamento
-      if (veiculoAtivo?.id) {
+      // Só verifica retomada se o modal de finalização NÃO estiver aberto
+      if (veiculoAtivo?.id && !summaryModalVisible) {
         getOpenShift(veiculoAtivo.id).then((openShift) => {
           if (openShift && (openShift.car_function === 'passeio' || !openShift.car_function)) {
             setActiveShiftPasseioId(openShift.id);
-            if (!isTracking) {
+            if (!locationTrackingService.getState().isTracking) {
               let existingPoints: LocationPoint[] = [];
               if (openShift.route_polyline) {
                 try {
@@ -76,7 +79,7 @@ function DashboardPasseio() {
               }
               void startTracking(openShift.id, openShift.start_km, existingPoints).catch(() => {});
             }
-          } else if (!isTracking) {
+          } else if (!locationTrackingService.getState().isTracking) {
             setActiveShiftPasseioId(null);
           }
         }).catch(() => {});
@@ -102,7 +105,7 @@ function DashboardPasseio() {
           setAlertasManutencao(proximas);
         })
         .catch(() => {});
-    }, [atualizarDados, dados.kmAtual, veiculoAtivo, isTracking, startTracking])
+    }, [atualizarDados, dados.kmAtual, veiculoAtivo?.id, summaryModalVisible])
   );
 
   const handleIniciarDeslocamentoPrompt = () => {
@@ -119,6 +122,16 @@ function DashboardPasseio() {
     }
 
     try {
+      // 1. Cascata de permissões (Android 11+)
+      const perms = await requestCascadingTrackingPermissions({
+        requireBackground: false,
+        showRationaleAlert: true,
+      });
+
+      if (!perms.foregroundGranted) {
+        return;
+      }
+
       const shiftId = await insertShift(new Date().toISOString(), kmNum, veiculoAtivo?.id, {
         status: 'pending',
         carFunction: 'passeio',
@@ -135,14 +148,51 @@ function DashboardPasseio() {
 
   const handleFinalizarDeslocamento = async () => {
     try {
-      const res = await stopTracking();
-      const currentStartKm = res.startKm || dados.kmAtual || veiculoAtivo?.km_atual || 0;
+      // 1. Captura snapshot da gravação ANTES de resetar o serviço
+      const snapshot = locationTrackingService.getState();
+      let pointsToUse = snapshot.points;
+      let distToUse = snapshot.distanceKm;
+
+      // 2. Se a memória estiver sem pontos, tenta resgatar do SQLite pelo ID do shift
+      if (pointsToUse.length === 0 && activeShiftPasseioId) {
+        try {
+          const shift = await getShiftById(activeShiftPasseioId);
+          if (shift?.route_polyline) {
+            const parsed = JSON.parse(shift.route_polyline);
+            if (Array.isArray(parsed) && parsed.length > 0) {
+              pointsToUse = parsed;
+              for (let i = 1; i < parsed.length; i++) {
+                distToUse += calculateDistanceKm(
+                  parsed[i - 1].latitude,
+                  parsed[i - 1].longitude,
+                  parsed[i].latitude,
+                  parsed[i].longitude
+                );
+              }
+            }
+          }
+        } catch (dbErr) {
+          logger.warn({ context: 'handleFinalizarDeslocamento', message: 'Erro ao resgatar rota do SQLite', error: dbErr });
+        }
+      }
+
+      const currentStartKm = snapshot.startKm || dados.kmAtual || veiculoAtivo?.km_atual || 0;
+
+      // 3. Define os estados do modal com garantia de dados populados
       setSummaryKmInicial(currentStartKm);
-      setSummaryDistanciaGps(res.distanceKm);
-      setSummaryCoordinates(res.points);
+      setSummaryDistanciaGps(distToUse);
+      setSummaryCoordinates(pointsToUse);
+
+      // 4. Para o serviço de rastreamento com segurança
+      await locationTrackingService.stopTracking().catch((err) => {
+        logger.warn({ context: 'handleFinalizarDeslocamento', message: 'Erro ao parar rastreamento', error: err });
+      });
+
+      // 5. Exibe o modal
       setSummaryModalVisible(true);
     } catch (error) {
-      Alert.alert('Erro', 'Não foi possível finalizar a gravação GPS.');
+      logger.error({ context: 'handleFinalizarDeslocamento', message: 'Erro ao finalizar deslocamento', error });
+      Alert.alert('Erro', 'Ocorreu uma falha ao preparar o resumo do deslocamento.');
     }
   };
 
@@ -562,7 +612,7 @@ function DashboardTrabalho() {
       void atualizarDados();
 
       // Se há um turno aberto e o GPS não estava ativo, retoma o rastreamento
-      if (turnoAbertoId && !isTracking) {
+      if (turnoAbertoId && !locationTrackingService.getState().isTracking) {
         getOpenShift(veiculoAtivo?.id).then((openShift) => {
           if (openShift && openShift.id === turnoAbertoId) {
             let existingPoints: LocationPoint[] = [];
@@ -576,7 +626,7 @@ function DashboardTrabalho() {
           }
         }).catch(() => {});
       }
-    }, [atualizarDados, turnoAbertoId, isTracking, startTracking, veiculoAtivo?.id])
+    }, [atualizarDados, turnoAbertoId, veiculoAtivo?.id])
   );
 
   const custoKm = getCustoPorKm ? getCustoPorKm() : '0.00';

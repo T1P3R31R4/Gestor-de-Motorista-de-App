@@ -19,3 +19,27 @@ export function calculateDistanceKm(
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   return R * c;
 }
+
+/**
+ * Reduz a densidade de pontos geográficos mantendo o início, o fim e o formato da rota.
+ * Essencial para evitar Out-Of-Memory (OOM) no MapView e na serialização em aparelhos modestos.
+ */
+export function downsampleCoordinates<T extends { latitude: number; longitude: number }>(
+  coords: T[],
+  maxPoints = 500
+): T[] {
+  if (!Array.isArray(coords) || coords.length <= maxPoints) {
+    return coords || [];
+  }
+
+  const step = Math.ceil(coords.length / maxPoints);
+  const result: T[] = [coords[0]];
+
+  for (let i = step; i < coords.length - 1; i += step) {
+    result.push(coords[i]);
+  }
+
+  // Garante que o último ponto seja preservado
+  result.push(coords[coords.length - 1]);
+  return result;
+}

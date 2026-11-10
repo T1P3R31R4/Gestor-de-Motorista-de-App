@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { calculateDistanceKm } from '../distance';
+import { calculateDistanceKm, downsampleCoordinates } from '../distance';
 
 describe('distance - calculateDistanceKm (Haversine)', () => {
   it('calculates distance between known coordinates accurately', () => {
@@ -26,5 +26,32 @@ describe('distance - calculateDistanceKm (Haversine)', () => {
     const dist = calculateDistanceKm(sp.lat, sp.lon, rj.lat, rj.lon);
     expect(dist).toBeGreaterThan(340);
     expect(dist).toBeLessThan(380);
+  });
+});
+
+describe('distance - downsampleCoordinates', () => {
+  it('retorna a lista inalterada se tiver menos que o máximo permitido', () => {
+    const points = [
+      { latitude: 1, longitude: 1 },
+      { latitude: 2, longitude: 2 },
+    ];
+    expect(downsampleCoordinates(points, 500)).toHaveLength(2);
+  });
+
+  it('reduz arrays grandes para um tamanho seguro preservando primeiro e último pontos', () => {
+    const largeList = Array.from({ length: 5000 }, (_, i) => ({
+      latitude: i,
+      longitude: i * 2,
+    }));
+
+    const downsampled = downsampleCoordinates(largeList, 500);
+    expect(downsampled.length).toBeLessThanOrEqual(501);
+    expect(downsampled[0]).toEqual({ latitude: 0, longitude: 0 });
+    expect(downsampled[downsampled.length - 1]).toEqual({ latitude: 4999, longitude: 9998 });
+  });
+
+  it('lida graciosamente com arrays vazios ou inválidos', () => {
+    expect(downsampleCoordinates([])).toEqual([]);
+    expect(downsampleCoordinates(null as any)).toEqual([]);
   });
 });

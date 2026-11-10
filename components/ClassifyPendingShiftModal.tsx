@@ -7,7 +7,7 @@ import {
   type ShiftRow,
   type VehicleRow,
 } from '@/database/services';
-import { calculateDistanceKm } from '@/utils/distance';
+import { calculateDistanceKm, downsampleCoordinates } from '@/utils/distance';
 import { logger } from '@/utils/logger';
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useState } from 'react';
@@ -149,7 +149,7 @@ export default function ClassifyPendingShiftModal({
           parsed[i].longitude
         );
       }
-      return { routeCoords: parsed, distanceCalculatedKm: d };
+      return { routeCoords: downsampleCoordinates(parsed, 400), distanceCalculatedKm: d };
     } catch {
       return { routeCoords: [], distanceCalculatedKm: 0 };
     }
