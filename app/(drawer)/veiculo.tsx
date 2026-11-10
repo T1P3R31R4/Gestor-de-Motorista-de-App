@@ -1,4 +1,5 @@
 import { SelectionModal, type FipeItem } from '@/components/selectionModal';
+import Toast from '@/components/Toast';
 import { colors } from '@/constants/AppColors';
 import { PLATAFORMAS_TRABALHO } from '@/constants/workPlatforms';
 import { useData } from '@/contexts/DataContext';
@@ -12,7 +13,7 @@ import { maskMileage, maskPlate, unmaskNumeric } from '@/utils/masks';
 import { parseMoney } from '@/utils/parseMoney';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from 'expo-router';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   Alert,
@@ -91,6 +92,18 @@ export default function GaragemScreen() {
   const [editingVehicle, setEditingVehicle] = useState<VehicleRow | null>(null);
   const [form, setForm] = useState<FormState>(FORM_INICIAL);
   const [saving, setSaving] = useState(false);
+  const scrollRef = useRef<React.ElementRef<typeof ScrollView>>(null);
+
+  // Toast State para feedback não bloqueante (FIPE Offline, etc.)
+  const [toastVisible, setToastVisible] = useState(false);
+  const [toastMessage, setToastMessage] = useState('');
+  const [toastType, setToastType] = useState<'error' | 'warning' | 'info' | 'success'>('error');
+
+  const showToast = useCallback((msg: string, type: 'error' | 'warning' | 'info' | 'success' = 'error') => {
+    setToastMessage(msg);
+    setToastType(type);
+    setToastVisible(true);
+  }, []);
 
   // FIPE API State
   const [marcas, setMarcas] = useState<FipeItem[]>([]);
@@ -115,21 +128,27 @@ export default function GaragemScreen() {
 
     let cancelled = false;
     fetch(`https://parallelum.com.br/fipe/api/v1/${form.vehicleType}/marcas`)
-      .then((res) => res.json())
+      .then((res) => {
+        if (!res.ok) throw new Error('Falha HTTP FIPE Marcas');
+        return res.json();
+      })
       .then((data) => {
         if (!cancelled && Array.isArray(data)) {
           setMarcas(data);
         }
       })
       .catch((err) => {
-        logger.error({ context: 'Garagem.FIPE.Marcas', message: 'Erro ao buscar marcas', error: err });
-        if (!cancelled) setModoManualVeiculo(true);
+        logger.warn({ context: 'Garagem.FIPE.Marcas', message: 'Erro ao buscar marcas', error: err });
+        if (!cancelled) {
+          showToast('Sem conexão com a internet. Verifique sua rede.');
+          setModoManualVeiculo(true);
+        }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [modalVisible, form.vehicleType, modoManualVeiculo]);
+  }, [modalVisible, form.vehicleType, modoManualVeiculo, showToast]);
 
   // Carrega modelos quando uma marca é selecionada
   useEffect(() => {
@@ -142,20 +161,65 @@ export default function GaragemScreen() {
     setModeloSelecionado(null);
 
     fetch(`https://parallelum.com.br/fipe/api/v1/${form.vehicleType}/marcas/${marcaSelecionada.codigo}/modelos`)
-      .then((res) => res.json())
+      .then((res) => {
+        if (!res.ok) throw new Error('Falha HTTP FIPE Modelos');
+        return res.json();
+      })
       .then((data) => {
         if (!cancelled && data && Array.isArray(data.modelos)) {
           setModelosDaMarca(data.modelos);
         }
       })
       .catch((err) => {
-        logger.error({ context: 'Garagem.FIPE.Modelos', message: 'Erro ao buscar modelos', error: err });
+        logger.warn({ context: 'Garagem.FIPE.Modelos', message: 'Erro ao buscar modelos', error: err });
+        if (!cancelled) {
+          showToast('Sem conexão com a internet. Verifique sua rede.');
+        }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [marcaSelecionada, form.vehicleType]);
+  }, [marcaSelecionada, form.vehicleType, showToast]);
+
+  const handleAlternarParaFipe = async () => {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 4000);
+      const res = await fetch(`https://parallelum.com.br/fipe/api/v1/${form.vehicleType}/marcas`, {
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+
+      if (!res.ok) throw new Error('Falha ao consultar API FIPE');
+      const data = await res.json();
+      if (Array.isArray(data) && data.length > 0) {
+        setMarcas(data);
+        setModoManualVeiculo(false);
+        setMarcaSelecionada(null);
+        setModeloSelecionado(null);
+      } else {
+        throw new Error('Lista de marcas vazia');
+      }
+    } catch (err) {
+      logger.warn({ context: 'Garagem.handleAlternarParaFipe', message: 'Falha ao buscar marcas FIPE', error: err });
+      showToast('Sem conexão com a internet. Verifique sua rede.');
+      setModoManualVeiculo(true);
+    }
+  };
+
+  const handleAbrirModalMarcas = () => {
+    if (marcas.length === 0) {
+      showToast('Sem conexão com a internet. Verifique sua rede.');
+      return;
+    }
+    setShowModalMarcas(true);
+  };
+
+  const handleKmChange = (text: string) => {
+    const masked = maskMileage(text);
+    setForm((prev) => ({ ...prev, kmAtual: masked }));
+  };
 
   const abrirModalNovo = () => {
     setEditingVehicle(null);
@@ -371,13 +435,22 @@ export default function GaragemScreen() {
 
       {/* Modal de Edição / Criação de Veículo */}
       <Modal visible={modalVisible} animationType="slide" transparent onRequestClose={() => setModalVisible(false)}>
-        <Pressable style={styles.backdrop} onPress={() => setModalVisible(false)}>
-          <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.sheetWrapper}>
-            <Pressable style={styles.sheet} onPress={(e) => e.stopPropagation()}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.keyboardAvoidingView}
+        >
+          <View style={styles.backdrop}>
+            <Pressable style={StyleSheet.absoluteFill} onPress={() => setModalVisible(false)} />
+            <View style={styles.sheet}>
               <View style={styles.sheetHandle} />
               <Text style={styles.sheetTitle}>{editingVehicle ? 'Editar Veículo' : 'Novo Veículo'}</Text>
 
-              <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+              <ScrollView
+                ref={scrollRef}
+                showsVerticalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+                contentContainerStyle={styles.sheetScrollContent}
+              >
                 {/* Tipo de Veículo */}
                 <Text style={styles.label}>Tipo de veículo</Text>
                 <View style={styles.typeRow}>
@@ -456,7 +529,7 @@ export default function GaragemScreen() {
                     {/* Botão Selecionar Marca */}
                     <TouchableOpacity
                       style={styles.selectInput}
-                      onPress={() => setShowModalMarcas(true)}
+                      onPress={handleAbrirModalMarcas}
                     >
                       <Text style={marcaSelecionada ? styles.selectText : styles.placeholderText}>
                         {marcaSelecionada ? marcaSelecionada.nome : 'Selecione a Marca (FIPE)'}
@@ -501,11 +574,7 @@ export default function GaragemScreen() {
                     />
                     <TouchableOpacity
                       style={styles.toggleManualBtn}
-                      onPress={() => {
-                        setModoManualVeiculo(false);
-                        setMarcaSelecionada(null);
-                        setModeloSelecionado(null);
-                      }}
+                      onPress={handleAlternarParaFipe}
                     >
                       <Ionicons name="search-outline" size={16} color={colors.primary} />
                       <Text style={styles.toggleManualText}>Buscar no catálogo oficial (FIPE)</Text>
@@ -554,10 +623,16 @@ export default function GaragemScreen() {
                 <TextInput
                   style={styles.input}
                   value={form.kmAtual}
-                  onChangeText={(t) => setForm((prev) => ({ ...prev, kmAtual: maskMileage(t) }))}
+                  onChangeText={handleKmChange}
                   keyboardType="numeric"
                   placeholder="Ex: 45.000"
                   placeholderTextColor={colors.muted}
+                  returnKeyType="done"
+                  onFocus={() => {
+                    setTimeout(() => {
+                      scrollRef.current?.scrollToEnd({ animated: true });
+                    }, 250);
+                  }}
                 />
 
                 {/* Consumo Estimado */}
@@ -573,6 +648,11 @@ export default function GaragemScreen() {
                   keyboardType="decimal-pad"
                   placeholder="10"
                   placeholderTextColor={colors.muted}
+                  onFocus={() => {
+                    setTimeout(() => {
+                      scrollRef.current?.scrollToEnd({ animated: true });
+                    }, 250);
+                  }}
                 />
 
                 {/* Botão Salvar */}
@@ -585,11 +665,19 @@ export default function GaragemScreen() {
                     {saving ? 'SALVANDO...' : editingVehicle ? 'SALVAR ALTERAÇÕES' : 'ADICIONAR VEÍCULO'}
                   </Text>
                 </TouchableOpacity>
-                <View style={{ height: 32 }} />
+                <View style={{ height: 40 }} />
               </ScrollView>
-            </Pressable>
-          </KeyboardAvoidingView>
-        </Pressable>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+
+        {/* Feedback visual de falha de conexão */}
+        <Toast
+          visible={toastVisible}
+          message={toastMessage}
+          type={toastType}
+          onDismiss={() => setToastVisible(false)}
+        />
       </Modal>
 
       {/* Modal FIPE de Marcas */}
@@ -635,6 +723,14 @@ export default function GaragemScreen() {
           setForm((prev) => ({ ...prev, carFuel: item.nome }));
           setShowModalCombustivel(false);
         }}
+      />
+
+      {/* Toast para a tela principal da Garagem quando modal estiver fechado */}
+      <Toast
+        visible={!modalVisible && toastVisible}
+        message={toastMessage}
+        type={toastType}
+        onDismiss={() => setToastVisible(false)}
       />
     </View>
   );
@@ -741,14 +837,18 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '600',
   },
+  keyboardAvoidingView: { flex: 1 },
   backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.65)', justifyContent: 'flex-end' },
-  sheetWrapper: { justifyContent: 'flex-end', maxHeight: '90%' },
   sheet: {
     backgroundColor: colors.surface,
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
-    padding: 20,
-    maxHeight: '100%',
+    paddingHorizontal: 20,
+    paddingTop: 16,
+    maxHeight: '88%',
+  },
+  sheetScrollContent: {
+    paddingBottom: 40,
   },
   sheetHandle: {
     width: 40,
