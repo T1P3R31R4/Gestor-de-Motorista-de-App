@@ -1,6 +1,6 @@
 import DashboardCard from '@/components/DashboardCard';
 import PendingShiftsAlert from '@/components/PendingShiftsAlert';
-import RouteSummaryModal from '@/components/RouteSummaryModal';
+import RouteSummaryModal, { RouteCoordinate, sanitizeRouteCoordinates } from '@/components/RouteSummaryModal';
 import { colors } from '@/constants/AppColors';
 import { useData } from '@/contexts/DataContext';
 import {
@@ -57,7 +57,7 @@ function DashboardPasseio() {
   const [summaryModalVisible, setSummaryModalVisible] = useState(false);
   const [summaryKmInicial, setSummaryKmInicial] = useState(0);
   const [summaryDistanciaGps, setSummaryDistanciaGps] = useState(0);
-  const [summaryCoordinates, setSummaryCoordinates] = useState<LocationPoint[]>([]);
+  const [summaryCoordinates, setSummaryCoordinates] = useState<RouteCoordinate[]>([]);
   const [isSavingSummary, setIsSavingSummary] = useState(false);
 
   useFocusEffect(
@@ -147,45 +147,81 @@ function DashboardPasseio() {
   };
 
   const handleFinalizarDeslocamento = async () => {
+    logger.info({
+      context: 'handleFinalizarDeslocamento',
+      message: `Usuário solicitou finalizar deslocamento. Shift atual: ${activeShiftPasseioId}`,
+    });
+
     try {
       // 1. Captura snapshot da gravação ANTES de resetar o serviço
       const snapshot = locationTrackingService.getState();
       let pointsToUse = snapshot.points;
       let distToUse = snapshot.distanceKm;
 
+      logger.info({
+        context: 'handleFinalizarDeslocamento',
+        message: `Snapshot em memória: ${pointsToUse.length} pontos, ${distToUse.toFixed(2)} km`,
+      });
+
       // 2. Se a memória estiver sem pontos, tenta resgatar do SQLite pelo ID do shift
-      if (pointsToUse.length === 0 && activeShiftPasseioId) {
+      const currentShiftId = activeShiftPasseioId || snapshot.shiftId;
+      if (pointsToUse.length === 0 && currentShiftId) {
         try {
-          const shift = await getShiftById(activeShiftPasseioId);
+          logger.info({
+            context: 'handleFinalizarDeslocamento',
+            message: `Memória sem pontos. Buscando rota do shift #${currentShiftId} no SQLite...`,
+          });
+          const shift = await getShiftById(currentShiftId);
           if (shift?.route_polyline) {
             const parsed = JSON.parse(shift.route_polyline);
             if (Array.isArray(parsed) && parsed.length > 0) {
-              pointsToUse = parsed;
-              for (let i = 1; i < parsed.length; i++) {
+              pointsToUse = sanitizeRouteCoordinates(parsed) as any;
+              for (let i = 1; i < pointsToUse.length; i++) {
                 distToUse += calculateDistanceKm(
-                  parsed[i - 1].latitude,
-                  parsed[i - 1].longitude,
-                  parsed[i].latitude,
-                  parsed[i].longitude
+                  pointsToUse[i - 1].latitude,
+                  pointsToUse[i - 1].longitude,
+                  pointsToUse[i].latitude,
+                  pointsToUse[i].longitude
                 );
               }
+              logger.info({
+                context: 'handleFinalizarDeslocamento',
+                message: `Resgatados ${pointsToUse.length} pontos válidos do SQLite.`,
+              });
             }
           }
         } catch (dbErr) {
-          logger.warn({ context: 'handleFinalizarDeslocamento', message: 'Erro ao resgatar rota do SQLite', error: dbErr });
+          logger.warn({
+            context: 'handleFinalizarDeslocamento',
+            message: 'Erro ao resgatar rota do SQLite',
+            error: dbErr,
+          });
         }
       }
 
+      // 3. Para o serviço de rastreamento com segurança e aguarda salvar a rota final no SQLite
+      const stopResult = await locationTrackingService.stopTracking().catch((err) => {
+        logger.warn({ context: 'handleFinalizarDeslocamento', message: 'Erro ao parar rastreamento', error: err });
+        return null;
+      });
+
+      if (stopResult && stopResult.points.length > 0 && pointsToUse.length === 0) {
+        pointsToUse = stopResult.points;
+        distToUse = stopResult.distanceKm;
+      }
+
+      // Sanitiza lista final de coordenadas para o modal
+      const sanitizedFinalCoords = sanitizeRouteCoordinates(pointsToUse);
       const currentStartKm = snapshot.startKm || dados.kmAtual || veiculoAtivo?.km_atual || 0;
 
-      // 3. Define os estados do modal com garantia de dados populados
+      // 4. Define os estados do modal com garantia de dados limpos
       setSummaryKmInicial(currentStartKm);
-      setSummaryDistanciaGps(distToUse);
-      setSummaryCoordinates(pointsToUse);
+      setSummaryDistanciaGps(Number.isFinite(distToUse) ? distToUse : 0);
+      setSummaryCoordinates(sanitizedFinalCoords);
 
-      // 4. Para o serviço de rastreamento com segurança
-      await locationTrackingService.stopTracking().catch((err) => {
-        logger.warn({ context: 'handleFinalizarDeslocamento', message: 'Erro ao parar rastreamento', error: err });
+      logger.info({
+        context: 'handleFinalizarDeslocamento',
+        message: `Abrindo RouteSummaryModal: kmInicial=${currentStartKm}, dist=${distToUse.toFixed(2)}, coordenadasValidas=${sanitizedFinalCoords.length}`,
       });
 
       // 5. Exibe o modal
@@ -197,21 +233,71 @@ function DashboardPasseio() {
   };
 
   const handleConfirmarResumoPasseio = async (confirmedKm: number) => {
-    if (!activeShiftPasseioId) return;
+    logger.info({
+      context: 'handleConfirmarResumoPasseio',
+      message: `Confirmar e salvar resumo: confirmedKm=${confirmedKm}, shiftId=${activeShiftPasseioId}`,
+    });
+
+    if (!activeShiftPasseioId) {
+      logger.warn({ context: 'handleConfirmarResumoPasseio', message: 'activeShiftPasseioId não encontrado.' });
+      setSummaryModalVisible(false);
+      return;
+    }
+
     setIsSavingSummary(true);
     try {
+      // Sanitização defensiva da rota antes de serializar para o SQLite
+      let routeJson: string | undefined = undefined;
+      const cleanPoints = sanitizeRouteCoordinates(summaryCoordinates);
+      if (cleanPoints.length > 0) {
+        try {
+          routeJson = JSON.stringify(cleanPoints);
+        } catch (jsonErr) {
+          logger.warn({
+            context: 'handleConfirmarResumoPasseio',
+            message: 'Falha ao serializar coordenadas da rota.',
+            error: jsonErr,
+          });
+        }
+      }
+
+      logger.info({
+        context: 'handleConfirmarResumoPasseio',
+        message: `Executando completePasseioShift no SQLite (shift #${activeShiftPasseioId})...`,
+      });
+
+      // Executa e AGUARDA a promessa do banco de dados ser totalmente resolvida
       await completePasseioShift(
         activeShiftPasseioId,
         confirmedKm,
         new Date().toISOString(),
-        summaryCoordinates.length > 0 ? JSON.stringify(summaryCoordinates) : undefined
+        routeJson
       );
+
+      logger.info({
+        context: 'handleConfirmarResumoPasseio',
+        message: `completePasseioShift resolvido com sucesso para shift #${activeShiftPasseioId}. Limpando estados...`,
+      });
+
+      // Limpeza de estado estritamente DEPOIS da resolução bem-sucedida do SQLite
       setActiveShiftPasseioId(null);
       setSummaryModalVisible(false);
       await atualizarDados();
-      Alert.alert('Sucesso! 🎉', `Deslocamento registrado! O hodômetro foi atualizado para ${confirmedKm.toLocaleString('pt-BR')} km.`);
+
+      Alert.alert(
+        'Sucesso! 🎉',
+        `Deslocamento registrado! O hodômetro foi atualizado para ${confirmedKm.toLocaleString('pt-BR')} km.`
+      );
     } catch (error) {
-      Alert.alert('Erro ao salvar', error instanceof Error ? error.message : 'Falha ao salvar deslocamento.');
+      logger.error({
+        context: 'handleConfirmarResumoPasseio',
+        message: 'Falha ao persistir finalização do deslocamento no SQLite.',
+        error,
+      });
+      Alert.alert(
+        'Erro ao salvar',
+        error instanceof Error ? error.message : 'Falha ao salvar deslocamento no banco de dados.'
+      );
     } finally {
       setIsSavingSummary(false);
     }

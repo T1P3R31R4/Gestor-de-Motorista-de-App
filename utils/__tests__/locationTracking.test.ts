@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { calculateDistanceKm, downsampleCoordinates } from '../distance';
+import { calculateDistanceKm, downsampleCoordinates, sanitizeRouteCoordinates } from '../distance';
 
 describe('distance - calculateDistanceKm (Haversine)', () => {
   it('calculates distance between known coordinates accurately', () => {
@@ -53,5 +53,54 @@ describe('distance - downsampleCoordinates', () => {
   it('lida graciosamente com arrays vazios ou inválidos', () => {
     expect(downsampleCoordinates([])).toEqual([]);
     expect(downsampleCoordinates(null as any)).toEqual([]);
+  });
+});
+
+describe('sanitizeRouteCoordinates', () => {
+  it('filtra pontos válidos preservando latitude e longitude', () => {
+    const raw = [
+      { latitude: -23.5505, longitude: -46.6333 },
+      { latitude: -23.5515, longitude: -46.6343 },
+    ];
+    const result = sanitizeRouteCoordinates(raw);
+    expect(result).toHaveLength(2);
+    expect(result[0]).toEqual({ latitude: -23.5505, longitude: -46.6333 });
+  });
+
+  it('converte coordenadas numéricas vindas como string válidas', () => {
+    const raw = [
+      { latitude: '-23.5505', longitude: '-46.6333' },
+      { lat: -23.56, lng: -46.64 },
+    ];
+    const result = sanitizeRouteCoordinates(raw);
+    expect(result).toHaveLength(2);
+    expect(result[0]).toEqual({ latitude: -23.5505, longitude: -46.6333 });
+    expect(result[1]).toEqual({ latitude: -23.56, longitude: -46.64 });
+  });
+
+  it('descarta itens nulos, NaNs, strings corrompidas e coordenadas fora de limites', () => {
+    const raw = [
+      null,
+      undefined,
+      {},
+      { latitude: NaN, longitude: -46.6333 },
+      { latitude: -23.5505, longitude: NaN },
+      { latitude: 'invalido', longitude: -46.6333 },
+      { latitude: Infinity, longitude: -46.6333 },
+      { latitude: -120, longitude: -46.6333 }, // Latitude fora do limite [-90, 90]
+      { latitude: -23.5505, longitude: 200 }, // Longitude fora do limite [-180, 180]
+      { latitude: 0, longitude: 0 }, // Ponto zero / uncalibrated
+      { latitude: -23.5505, longitude: -46.6333 }, // Válido
+    ];
+    const result = sanitizeRouteCoordinates(raw);
+    expect(result).toHaveLength(1);
+    expect(result[0]).toEqual({ latitude: -23.5505, longitude: -46.6333 });
+  });
+
+  it('lida com entradas não-array', () => {
+    expect(sanitizeRouteCoordinates(null)).toEqual([]);
+    expect(sanitizeRouteCoordinates(undefined)).toEqual([]);
+    expect(sanitizeRouteCoordinates('not an array')).toEqual([]);
+    expect(sanitizeRouteCoordinates({})).toEqual([]);
   });
 });

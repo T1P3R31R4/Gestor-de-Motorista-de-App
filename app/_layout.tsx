@@ -1,3 +1,6 @@
+// IMPORTANTE: TaskManager.defineTask é registrado no topo do escopo global
+import '@/utils/backgroundTracking';
+
 import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native';
 import * as Notifications from 'expo-notifications';
 import { Stack } from 'expo-router';
@@ -81,6 +84,38 @@ export default function RootLayout() {
     }
   }, [loaded, dbReady, onboardingComplete]);
 
+  // Boot Initializer: sincroniza e garante a inicialização do rastreamento automático se o master switch estiver ativado
+  useEffect(() => {
+    if (!dbReady) return;
+
+    let isCancelled = false;
+
+    async function initializeAutomaticTracking() {
+      try {
+        await setupNotificationCategories();
+        if (!isCancelled) {
+          await syncGhostTrackingState();
+          logger.info({
+            context: 'RootLayout.initAutoTracking',
+            message: 'Rastreamento automático em background sincronizado com sucesso no boot.',
+          });
+        }
+      } catch (err) {
+        logger.error({
+          context: 'RootLayout.initAutoTracking',
+          message: 'Falha ao sincronizar rastreamento automático no boot.',
+          error: err,
+        });
+      }
+    }
+
+    void initializeAutomaticTracking();
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [dbReady]);
+
   useEffect(() => {
     if (onboardingComplete !== true) return;
 
@@ -102,16 +137,7 @@ export default function RootLayout() {
           name: 'Backup Reminder',
           importance: Notifications.AndroidImportance.DEFAULT,
         });
-        await Notifications.setNotificationChannelAsync('tracking-reminders', {
-          name: 'Rastreamento de Deslocamento',
-          importance: Notifications.AndroidImportance.HIGH,
-          vibrationPattern: [0, 250, 250, 250],
-          lightColor: '#4CD137',
-        });
       }
-
-      await setupNotificationCategories();
-      await syncGhostTrackingState();
 
       const scheduled = await Notifications.getAllScheduledNotificationsAsync();
       const alreadyScheduled = scheduled.some((item) => item.content.data?.type === 'backup-reminder');

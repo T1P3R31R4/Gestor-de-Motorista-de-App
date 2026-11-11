@@ -43,3 +43,50 @@ export function downsampleCoordinates<T extends { latitude: number; longitude: n
   result.push(coords[coords.length - 1]);
   return result;
 }
+
+export interface RouteCoordinate {
+  latitude: number;
+  longitude: number;
+}
+
+/**
+ * Sanitiza rigorosamente um array de coordenadas garantindo números finitos válidos
+ * dentro dos limites geográficos do planeta [-90, 90] e [-180, 180], eliminando nulos,
+ * NaNs, strings corrompidas e (0,0).
+ */
+export function sanitizeRouteCoordinates(coords: unknown): RouteCoordinate[] {
+  if (!Array.isArray(coords)) return [];
+
+  const result: RouteCoordinate[] = [];
+
+  for (const item of coords) {
+    if (!item || typeof item !== 'object') continue;
+
+    const rawLat = (item as any).latitude !== undefined ? (item as any).latitude : (item as any).lat;
+    const rawLng = (item as any).longitude !== undefined ? (item as any).longitude : (item as any).lng;
+
+    const lat = typeof rawLat === 'number' ? rawLat : Number(rawLat);
+    const lng = typeof rawLng === 'number' ? rawLng : Number(rawLng);
+
+    if (
+      typeof lat === 'number' &&
+      typeof lng === 'number' &&
+      !isNaN(lat) &&
+      !isNaN(lng) &&
+      Number.isFinite(lat) &&
+      Number.isFinite(lng) &&
+      lat >= -90 &&
+      lat <= 90 &&
+      lng >= -180 &&
+      lng <= 180 &&
+      (Math.abs(lat) > 0.0001 || Math.abs(lng) > 0.0001)
+    ) {
+      result.push({
+        latitude: lat,
+        longitude: lng,
+      });
+    }
+  }
+
+  return result;
+}

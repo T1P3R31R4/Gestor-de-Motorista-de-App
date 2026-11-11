@@ -282,10 +282,16 @@ class LocationTrackingService {
     suggestedKm: number;
     durationSeconds: number;
   }> {
+    logger.info({
+      context: 'LocationTracking.stopTracking',
+      message: `Iniciando encerramento do rastreamento para shift #${this.state.shiftId}. Pontos em memória: ${this.state.points.length}, Distância: ${this.state.distanceKm.toFixed(2)} km`,
+    });
+
     try {
       if (this.subscription) {
         this.subscription.remove();
         this.subscription = null;
+        logger.info({ context: 'LocationTracking.stopTracking', message: 'Subscription do GPS cancelada com sucesso.' });
       }
     } catch (subErr) {
       logger.warn({ context: 'LocationTracking.stopTracking', message: 'Erro ao remover subscription GPS', error: subErr });
@@ -300,7 +306,19 @@ class LocationTrackingService {
     const { points, distanceKm, startKm, startTime, shiftId } = this.state;
     const durationSeconds = startTime ? Math.max(0, Math.floor((Date.now() - startTime) / 1000)) : 0;
     const suggestedKm = Math.round(startKm + distanceKm);
-    const safePoints = downsampleCoordinates(points, 400);
+
+    // Sanitiza rigorosamente antes de persistir no banco ou salvar resumo
+    const sanitizedPoints = points.filter(
+      (p) =>
+        p &&
+        typeof p.latitude === 'number' &&
+        !isNaN(p.latitude) &&
+        Number.isFinite(p.latitude) &&
+        typeof p.longitude === 'number' &&
+        !isNaN(p.longitude) &&
+        Number.isFinite(p.longitude)
+    );
+    const safePoints = downsampleCoordinates(sanitizedPoints, 400);
 
     // Salva o resumo da última viagem finalizada para consulta de emergência
     this.lastFinishedTrip = {
@@ -313,16 +331,29 @@ class LocationTrackingService {
       completedAt: Date.now(),
     };
 
-    // Persiste a rota final no SQLite se tivermos o turno associado
+    // Persiste a rota final no SQLite se tivermos o turno associado E aguarda a promessa ser resolvida
     if (shiftId && safePoints.length > 0) {
       try {
-        await updateShiftRoute(shiftId, JSON.stringify(safePoints));
+        logger.info({
+          context: 'LocationTracking.stopTracking',
+          message: `Persistindo ${safePoints.length} pontos no SQLite para o shift #${shiftId}...`,
+        });
+        const serialized = JSON.stringify(safePoints);
+        await updateShiftRoute(shiftId, serialized);
+        logger.info({
+          context: 'LocationTracking.stopTracking',
+          message: `Rota persistida com sucesso no SQLite para o shift #${shiftId}.`,
+        });
       } catch (dbErr) {
-        logger.warn({ context: 'LocationTracking.stopTracking', message: 'Falha ao atualizar rota final no SQLite', error: dbErr });
+        logger.error({
+          context: 'LocationTracking.stopTracking',
+          message: `Falha ao persistir rota final no SQLite para o shift #${shiftId}`,
+          error: dbErr,
+        });
       }
     }
 
-    // Reseta estado do serviço
+    // Limpa o estado interno SOMENTE após a promessa do banco de dados ser totalmente resolvida
     this.state = {
       isTracking: false,
       shiftId: null,
@@ -337,6 +368,11 @@ class LocationTrackingService {
     this.pointsSinceLastDbSave = 0;
     this.wasMoving = false;
     this.notify();
+
+    logger.info({
+      context: 'LocationTracking.stopTracking',
+      message: 'Rastreamento finalizado e estado redefinido com sucesso.',
+    });
 
     return {
       points: safePoints,

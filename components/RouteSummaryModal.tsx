@@ -1,5 +1,5 @@
 import { colors } from '@/constants/AppColors';
-import { downsampleCoordinates } from '@/utils/distance';
+import { downsampleCoordinates, RouteCoordinate, sanitizeRouteCoordinates } from '@/utils/distance';
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -25,13 +25,15 @@ let Marker: any = null;
 if (Platform.OS !== 'web') {
   try {
     const Maps = require('react-native-maps');
-    MapView = Maps.default;
+    MapView = Maps.default || Maps;
     Polyline = Maps.Polyline;
     Marker = Maps.Marker;
   } catch {
     // Fallback se não disponível
   }
 }
+
+export { RouteCoordinate, sanitizeRouteCoordinates };
 
 export interface RouteSummaryModalProps {
   visible: boolean;
@@ -58,25 +60,39 @@ export default function RouteSummaryModal({
 }: RouteSummaryModalProps) {
   const insets = useSafeAreaInsets();
   const mapRef = useRef<any>(null);
+  const [isMapReady, setIsMapReady] = useState(false);
 
-  // Sanitiza coordenadas (remove nulos, zeros ou NaNs)
+  useEffect(() => {
+    if (!visible) {
+      setIsMapReady(false);
+    }
+  }, [visible]);
+
+  // Sanitização estrita de coordenadas (filtra NaNs, strings, vazios e objetos malformados)
   const validCoords = useMemo(() => {
-    if (!Array.isArray(routeCoordinates)) return [];
-    return routeCoordinates.filter(
-      (p) =>
-        p &&
-        typeof p.latitude === 'number' &&
-        !isNaN(p.latitude) &&
-        typeof p.longitude === 'number' &&
-        !isNaN(p.longitude) &&
-        (p.latitude !== 0 || p.longitude !== 0)
-    );
+    return sanitizeRouteCoordinates(routeCoordinates);
   }, [routeCoordinates]);
 
   // Reduz densidade para renderização suave e sem OOM no MapView
   const displayCoords = useMemo(() => {
     return downsampleCoordinates(validCoords, 400);
   }, [validCoords]);
+
+  // Validação estrita para renderização segura do <Polyline> (mínimo 2 pontos válidos)
+  const hasValidPolyline = useMemo(() => {
+    return (
+      displayCoords.length >= 2 &&
+      displayCoords.every(
+        (p) =>
+          typeof p.latitude === 'number' &&
+          !isNaN(p.latitude) &&
+          Number.isFinite(p.latitude) &&
+          typeof p.longitude === 'number' &&
+          !isNaN(p.longitude) &&
+          Number.isFinite(p.longitude)
+      )
+    );
+  }, [displayCoords]);
 
   const effectiveDist = Math.max(Number.isFinite(distanciaGpsKm) ? distanciaGpsKm : 0, 0);
   const effectiveStartKm = Number.isFinite(kmInicial) ? kmInicial : 0;
@@ -90,7 +106,7 @@ export default function RouteSummaryModal({
     }
   }, [visible, effectiveStartKm, effectiveDist]);
 
-  // Calcula a bounding box para enquadrar a rota percorrida no mapa
+  // Calcula a bounding box para enquadrar a rota percorrida no mapa com proteção contra NaN
   const initialRegion = useMemo(() => {
     if (displayCoords.length === 0) {
       return {
@@ -118,6 +134,20 @@ export default function RouteSummaryModal({
     const latDelta = Math.max((maxLat - minLat) * 1.4, 0.008);
     const lngDelta = Math.max((maxLng - minLng) * 1.4, 0.008);
 
+    if (
+      !Number.isFinite(midLat) ||
+      !Number.isFinite(midLng) ||
+      !Number.isFinite(latDelta) ||
+      !Number.isFinite(lngDelta)
+    ) {
+      return {
+        latitude: -23.5505,
+        longitude: -46.6333,
+        latitudeDelta: 0.05,
+        longitudeDelta: 0.05,
+      };
+    }
+
     return {
       latitude: midLat,
       longitude: midLng,
@@ -126,12 +156,12 @@ export default function RouteSummaryModal({
     };
   }, [displayCoords]);
 
-  // Ajusta o zoom do mapa automaticamente ao abrir com as coordenadas reais
+  // Ajusta o zoom do mapa automaticamente ao abrir, SOMENTE quando o MapView nativo estiver pronto
   useEffect(() => {
-    if (visible && displayCoords.length > 0 && mapRef.current) {
+    if (visible && isMapReady && mapRef.current && displayCoords.length > 0) {
       const timer = setTimeout(() => {
         try {
-          if (displayCoords.length >= 2) {
+          if (hasValidPolyline && displayCoords.length >= 2) {
             mapRef.current.fitToCoordinates(displayCoords, {
               edgePadding: { top: 50, right: 50, bottom: 50, left: 50 },
               animated: true,
@@ -150,11 +180,11 @@ export default function RouteSummaryModal({
         } catch {
           // Ignora falha de animação se o componente nativo estiver carregando
         }
-      }, 350);
+      }, 250);
 
       return () => clearTimeout(timer);
     }
-  }, [visible, displayCoords]);
+  }, [visible, isMapReady, displayCoords, hasValidPolyline]);
 
   const parsedFinalKm = parseInt(kmFinalInput, 10) || effectiveStartKm;
   const rodagemCalculada = Math.max(0, parsedFinalKm - effectiveStartKm);
@@ -208,22 +238,31 @@ export default function RouteSummaryModal({
                 initialRegion={initialRegion}
                 showsUserLocation={false}
                 showsCompass
+                onMapReady={() => setIsMapReady(true)}
               >
-                {displayCoords.length >= 2 && (
+                {hasValidPolyline && Polyline && (
                   <Polyline
                     coordinates={displayCoords}
                     strokeColor={colors.primary}
                     strokeWidth={4}
                   />
                 )}
-                <Marker
-                  coordinate={displayCoords[0]}
-                  title="Início"
-                  pinColor="green"
-                />
-                {displayCoords.length >= 2 && (
+                {Marker && displayCoords.length >= 1 && (
                   <Marker
-                    coordinate={displayCoords[displayCoords.length - 1]}
+                    coordinate={{
+                      latitude: displayCoords[0].latitude,
+                      longitude: displayCoords[0].longitude,
+                    }}
+                    title="Início"
+                    pinColor="green"
+                  />
+                )}
+                {Marker && displayCoords.length >= 2 && (
+                  <Marker
+                    coordinate={{
+                      latitude: displayCoords[displayCoords.length - 1].latitude,
+                      longitude: displayCoords[displayCoords.length - 1].longitude,
+                    }}
                     title="Fim"
                     pinColor="red"
                   />

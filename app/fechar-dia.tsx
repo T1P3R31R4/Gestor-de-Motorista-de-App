@@ -1,5 +1,5 @@
 import BaseModal from '@/components/BaseModal';
-import RouteSummaryModal from '@/components/RouteSummaryModal';
+import RouteSummaryModal, { sanitizeRouteCoordinates } from '@/components/RouteSummaryModal';
 import { colors } from '@/constants/AppColors';
 import { useData } from '@/contexts/DataContext';
 import {
@@ -222,12 +222,15 @@ export default function FecharDiaScreen() {
         }))
         .filter((ride) => ride.amount > 0 && Number.isFinite(ride.rideCount) && ride.rideCount > 0);
 
+      const cleanRoutePoints = sanitizeRouteCoordinates(routePoints);
+      const routeJson = cleanRoutePoints.length > 0 ? JSON.stringify(cleanRoutePoints) : undefined;
+
       await closeShiftWithRides(
         shiftId,
         dataHoraFim,
         kmFinalNum,
         ridesPayload,
-        routePoints.length > 0 ? JSON.stringify(routePoints) : undefined
+        routeJson
       );
 
       try {

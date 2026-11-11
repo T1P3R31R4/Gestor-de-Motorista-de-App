@@ -41,6 +41,21 @@ let responseSubscription: Notifications.Subscription | null = null;
 
 export async function setupNotificationCategories(): Promise<void> {
   try {
+    if (Platform.OS === 'android') {
+      await Notifications.setNotificationChannelAsync('ghost-tracking', {
+        name: 'Rastreamento em Segundo Plano',
+        importance: Notifications.AndroidImportance.LOW,
+        showBadge: false,
+      }).catch(() => {});
+
+      await Notifications.setNotificationChannelAsync('tracking-reminders', {
+        name: 'Rastreamento de Deslocamento',
+        importance: Notifications.AndroidImportance.HIGH,
+        vibrationPattern: [0, 250, 250, 250],
+        lightColor: '#4CD137',
+      }).catch(() => {});
+    }
+
     await Notifications.setNotificationCategoryAsync(CATEGORY_DETECTED_TRIP, [
       {
         identifier: ACTION_REGISTER_TRIP,
@@ -116,7 +131,7 @@ export function setupNotificationResponseListener(): () => void {
               type: 'ghost_trip_active',
             },
           },
-          trigger: null,
+          trigger: Platform.OS === 'android' ? { channelId: 'tracking-reminders' } : null,
         });
         logger.info({
           context: 'backgroundTracking.action',
@@ -140,7 +155,7 @@ export function setupNotificationResponseListener(): () => void {
             },
             sound: true,
           },
-          trigger: null,
+          trigger: Platform.OS === 'android' ? { channelId: 'tracking-reminders' } : null,
         });
         logger.info({
           context: 'backgroundTracking.action',
@@ -205,15 +220,33 @@ TaskManager.defineTask(GHOST_LOCATION_TASK, async ({ data, error }) => {
   const activeShiftId = await getGhostActiveShiftId().catch(() => null);
 
   if (!activeShiftId) {
-    // Nenhuma viagem em andamento. Checa se o usuário iniciou deslocamento em veículo
-    if (speedKmH >= GHOST_MIN_SPEED_KMH) {
+    // Nenhuma viagem em andamento. Checa se o usuário iniciou deslocamento em veículo.
+    // Calcula velocidade por delta de tempo/distância se a velocidade nativa for 0 ou nula (comum no Android com Accuracy.Balanced)
+    let effectiveSpeedKmH = speedKmH;
+    if (locations.length >= 2 && effectiveSpeedKmH < GHOST_MIN_SPEED_KMH) {
+      const prevLoc = locations[locations.length - 2];
+      const prevTime = prevLoc.timestamp || timestamp;
+      const dtHours = Math.max((timestamp - prevTime) / 3600000, 0.0001);
+      const distKm = calculateDistanceKm(
+        prevLoc.coords.latitude,
+        prevLoc.coords.longitude,
+        latitude,
+        longitude
+      );
+      const calculatedSpeed = distKm / dtHours;
+      if (Number.isFinite(calculatedSpeed) && calculatedSpeed > effectiveSpeedKmH) {
+        effectiveSpeedKmH = calculatedSpeed;
+      }
+    }
+
+    if (effectiveSpeedKmH >= GHOST_MIN_SPEED_KMH) {
       try {
         const initialPoints: LocationPoint[] = [
           {
             latitude,
             longitude,
             timestamp,
-            speed: speedKmH,
+            speed: effectiveSpeedKmH,
           },
         ];
 
@@ -238,12 +271,12 @@ TaskManager.defineTask(GHOST_LOCATION_TASK, async ({ data, error }) => {
             },
             sound: true,
           },
-          trigger: null,
+          trigger: Platform.OS === 'android' ? { channelId: 'tracking-reminders' } : null,
         });
 
         logger.info({
           context: 'GHOST_LOCATION_TASK',
-          message: `Deslocamento detectado automaticamente. Criado shift #${newShiftId}.`,
+          message: `Deslocamento detectado automaticamente (velocidade estimada: ${effectiveSpeedKmH.toFixed(1)} km/h). Criado shift #${newShiftId}.`,
         });
       } catch (err) {
         logger.error({ context: 'GHOST_LOCATION_TASK.detect', message: 'Erro ao iniciar deslocamento fantasma', error: err });
@@ -315,7 +348,7 @@ TaskManager.defineTask(GHOST_LOCATION_TASK, async ({ data, error }) => {
             },
             sound: true,
           },
-          trigger: null,
+          trigger: Platform.OS === 'android' ? { channelId: 'tracking-reminders' } : null,
         });
 
         logger.info({
@@ -336,15 +369,27 @@ TaskManager.defineTask(GHOST_LOCATION_TASK, async ({ data, error }) => {
 export async function startGhostTrackingService(): Promise<void> {
   if (Platform.OS === 'web') return;
 
-  const isRegistered = await TaskManager.isTaskRegisteredAsync(GHOST_LOCATION_TASK).catch(() => false);
-  if (!isRegistered) {
-    logger.warn({ context: 'startGhostTrackingService', message: 'Task GHOST_LOCATION_TASK não está registrada.' });
+  // 1. Verifica se a tarefa de background está definida no registro global do TaskManager
+  const isDefined = TaskManager.isTaskDefined(GHOST_LOCATION_TASK);
+  if (!isDefined) {
+    logger.warn({
+      context: 'startGhostTrackingService',
+      message: 'Task GHOST_LOCATION_TASK ainda não foi definida no escopo global do TaskManager.',
+    });
     return;
   }
 
+  // 2. Se as atualizações de localização já estiverem ativas, evita duplicidade
   const hasStarted = await Location.hasStartedLocationUpdatesAsync(GHOST_LOCATION_TASK).catch(() => false);
-  if (hasStarted) return;
+  if (hasStarted) {
+    logger.info({
+      context: 'startGhostTrackingService',
+      message: 'Serviço de rastreamento fantasma já está ativo e monitorando.',
+    });
+    return;
+  }
 
+  // 3. Valida permissões em cascata sem disparar popups intrusivos em background
   const perms = await requestCascadingTrackingPermissions({
     requireBackground: true,
     showRationaleAlert: false,
@@ -358,20 +403,29 @@ export async function startGhostTrackingService(): Promise<void> {
     return;
   }
 
+  // 4. Garante canais de notificação no Android 8+
+  await setupNotificationCategories();
+
+  // 5. Inicia as atualizações de localização em segundo plano com parâmetros Android 11+
   await Location.startLocationUpdatesAsync(GHOST_LOCATION_TASK, {
     accuracy: Location.Accuracy.Balanced,
     timeInterval: 10000,
     distanceInterval: 15,
     deferredUpdatesInterval: 10000,
+    showsBackgroundLocationIndicator: true,
     foregroundService: {
       notificationTitle: 'Gestor Motorista - Rastreamento Fantasma',
       notificationBody: 'Monitorando deslocamentos em segundo plano.',
       notificationColor: '#4CD137',
+      killServiceOnDestroy: false,
     },
     pausesUpdatesAutomatically: false,
   });
 
-  logger.info({ context: 'startGhostTrackingService', message: 'Serviço de rastreamento fantasma em background iniciado.' });
+  logger.info({
+    context: 'startGhostTrackingService',
+    message: 'Serviço de rastreamento fantasma em background iniciado com sucesso.',
+  });
 }
 
 export async function stopGhostTrackingService(): Promise<void> {
