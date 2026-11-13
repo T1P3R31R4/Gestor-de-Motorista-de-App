@@ -6,6 +6,7 @@ import {
   ActivityIndicator,
   Alert,
   KeyboardAvoidingView,
+  LayoutChangeEvent,
   Modal,
   Platform,
   ScrollView,
@@ -61,10 +62,14 @@ export default function RouteSummaryModal({
   const insets = useSafeAreaInsets();
   const mapRef = useRef<any>(null);
   const [isMapReady, setIsMapReady] = useState(false);
+  const [isModalShown, setIsModalShown] = useState(false);
+  const [mapLayout, setMapLayout] = useState({ width: 0, height: 0 });
 
   useEffect(() => {
     if (!visible) {
       setIsMapReady(false);
+      setIsModalShown(false);
+      setMapLayout({ width: 0, height: 0 });
     }
   }, [visible]);
 
@@ -156,35 +161,43 @@ export default function RouteSummaryModal({
     };
   }, [displayCoords]);
 
-  // Ajusta o zoom do mapa automaticamente ao abrir, SOMENTE quando o MapView nativo estiver pronto
+  // Só interage com o mapa nativo após o Modal ser mostrado, o mapa ficar
+  // pronto e o layout fornecer dimensões positivas. Evita fitToCoordinates
+  // em um MapView com largura/altura zero no Android.
   useEffect(() => {
-    if (visible && isMapReady && mapRef.current && displayCoords.length > 0) {
-      const timer = setTimeout(() => {
-        try {
-          if (hasValidPolyline && displayCoords.length >= 2) {
-            mapRef.current.fitToCoordinates(displayCoords, {
-              edgePadding: { top: 50, right: 50, bottom: 50, left: 50 },
-              animated: true,
-            });
-          } else if (displayCoords.length === 1) {
-            mapRef.current.animateToRegion(
-              {
-                latitude: displayCoords[0].latitude,
-                longitude: displayCoords[0].longitude,
-                latitudeDelta: 0.015,
-                longitudeDelta: 0.015,
-              },
-              500
-            );
-          }
-        } catch {
-          // Ignora falha de animação se o componente nativo estiver carregando
-        }
-      }, 250);
-
-      return () => clearTimeout(timer);
+    if (
+      !visible || !isModalShown || !isMapReady || !mapRef.current ||
+      mapLayout.width < 50 || mapLayout.height < 50 || displayCoords.length === 0
+    ) {
+      return;
     }
-  }, [visible, isMapReady, displayCoords, hasValidPolyline]);
+
+    const frame = requestAnimationFrame(() => {
+      const map = mapRef.current;
+      if (!map) return;
+      try {
+        if (hasValidPolyline) {
+          map.fitToCoordinates(displayCoords, {
+            edgePadding: { top: 40, right: 40, bottom: 40, left: 40 },
+            animated: false,
+          });
+        } else {
+          map.animateToRegion({
+            latitude: displayCoords[0].latitude,
+            longitude: displayCoords[0].longitude,
+            latitudeDelta: 0.015,
+            longitudeDelta: 0.015,
+          }, 250);
+        }
+      } catch (error) {
+        // A exceção nativa ainda deve ser investigada via adb logcat;
+        // um try/catch JS não intercepta todas as falhas do MapView.
+        console.warn('[RouteSummaryModal] Falha ao ajustar mapa:', error);
+      }
+    });
+
+    return () => cancelAnimationFrame(frame);
+  }, [visible, isModalShown, isMapReady, mapLayout.width, mapLayout.height, displayCoords, hasValidPolyline]);
 
   const parsedFinalKm = parseInt(kmFinalInput, 10) || effectiveStartKm;
   const rodagemCalculada = Math.max(0, parsedFinalKm - effectiveStartKm);
@@ -214,7 +227,13 @@ export default function RouteSummaryModal({
   };
 
   return (
-    <Modal visible={visible} animationType="slide" transparent={false} onRequestClose={onClose}>
+    <Modal
+      visible={visible}
+      animationType="slide"
+      transparent={false}
+      onRequestClose={onClose}
+      onShow={() => setIsModalShown(true)}
+    >
       <KeyboardAvoidingView
         style={styles.container}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -239,6 +258,16 @@ export default function RouteSummaryModal({
                 showsUserLocation={false}
                 showsCompass
                 onMapReady={() => setIsMapReady(true)}
+                onLayout={(event: LayoutChangeEvent) => {
+                  const { width, height } = event.nativeEvent.layout;
+                  if (Number.isFinite(width) && Number.isFinite(height)) {
+                    setMapLayout((previous) =>
+                      previous.width === width && previous.height === height
+                        ? previous
+                        : { width, height }
+                    );
+                  }
+                }}
               >
                 {hasValidPolyline && Polyline && (
                   <Polyline

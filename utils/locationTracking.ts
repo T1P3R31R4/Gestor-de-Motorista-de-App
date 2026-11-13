@@ -74,6 +74,10 @@ class LocationTrackingService {
   private listeners: Set<(state: TrackingState) => void> = new Set();
   private pointsSinceLastDbSave = 0;
   private wasMoving = false;
+  private isStopping = false;
+  // Encadeia as gravações periódicas para impedir UPDATE atrasado de
+  // sobrescrever a rota final durante o encerramento.
+  private pendingRouteWrite: Promise<void> = Promise.resolve();
 
   public getState(): TrackingState {
     return { ...this.state, points: [...this.state.points] };
@@ -148,6 +152,8 @@ class LocationTrackingService {
     this.inactivityNotified = false;
     this.pointsSinceLastDbSave = 0;
     this.wasMoving = false;
+    this.isStopping = false;
+    this.pendingRouteWrite = Promise.resolve();
     this.notify();
 
     // Inicia a observação de localização em primeiro plano
@@ -168,7 +174,7 @@ class LocationTrackingService {
   }
 
   private handleLocationUpdate(location: Location.LocationObject) {
-    if (!this.state.isTracking) return;
+    if (!this.state.isTracking || this.isStopping) return;
 
     const { latitude, longitude, speed } = location.coords;
     if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return;
@@ -240,7 +246,18 @@ class LocationTrackingService {
     if (this.state.shiftId && (this.pointsSinceLastDbSave >= 10 || addedDistance > 0.5)) {
       this.pointsSinceLastDbSave = 0;
       const pointsToSave = downsampleCoordinates(this.state.points, 400);
-      void updateShiftRoute(this.state.shiftId, JSON.stringify(pointsToSave)).catch(() => {});
+      const shiftId = this.state.shiftId;
+      const serializedPoints = JSON.stringify(pointsToSave);
+      this.pendingRouteWrite = this.pendingRouteWrite
+        .catch(() => {})
+        .then(() => updateShiftRoute(shiftId, serializedPoints))
+        .catch((error) => {
+          logger.warn({
+            context: 'LocationTracking.periodicSave',
+            message: `Falha na gravação periódica do shift #${shiftId}`,
+            error,
+          });
+        });
     }
 
     // Só notifica React se houve inclusão de ponto ou aumento de distância
@@ -282,6 +299,10 @@ class LocationTrackingService {
     suggestedKm: number;
     durationSeconds: number;
   }> {
+    if (this.isStopping) {
+      throw new Error('Finalização do rastreamento já está em andamento.');
+    }
+    this.isStopping = true;
     logger.info({
       context: 'LocationTracking.stopTracking',
       message: `Iniciando encerramento do rastreamento para shift #${this.state.shiftId}. Pontos em memória: ${this.state.points.length}, Distância: ${this.state.distanceKm.toFixed(2)} km`,
@@ -331,26 +352,30 @@ class LocationTrackingService {
       completedAt: Date.now(),
     };
 
-    // Persiste a rota final no SQLite se tivermos o turno associado E aguarda a promessa ser resolvida
-    if (shiftId && safePoints.length > 0) {
-      try {
+    // A finalização precisa aguardar os UPDATEs periódicos anteriores.
+    // Caso contrário, uma gravação antiga pode sobrescrever a rota final.
+    try {
+      await this.pendingRouteWrite;
+      if (shiftId && safePoints.length > 0) {
         logger.info({
           context: 'LocationTracking.stopTracking',
           message: `Persistindo ${safePoints.length} pontos no SQLite para o shift #${shiftId}...`,
         });
-        const serialized = JSON.stringify(safePoints);
-        await updateShiftRoute(shiftId, serialized);
+        await updateShiftRoute(shiftId, JSON.stringify(safePoints));
         logger.info({
           context: 'LocationTracking.stopTracking',
           message: `Rota persistida com sucesso no SQLite para o shift #${shiftId}.`,
         });
-      } catch (dbErr) {
-        logger.error({
-          context: 'LocationTracking.stopTracking',
-          message: `Falha ao persistir rota final no SQLite para o shift #${shiftId}`,
-          error: dbErr,
-        });
       }
+    } catch (dbErr) {
+      // Mantém a sessão e os pontos em memória para permitir nova tentativa.
+      this.isStopping = false;
+      logger.error({
+        context: 'LocationTracking.stopTracking',
+        message: `Falha ao persistir rota final no SQLite para o shift #${shiftId}`,
+        error: dbErr,
+      });
+      throw dbErr;
     }
 
     // Limpa o estado interno SOMENTE após a promessa do banco de dados ser totalmente resolvida
@@ -367,6 +392,8 @@ class LocationTrackingService {
     this.inactivityNotified = false;
     this.pointsSinceLastDbSave = 0;
     this.wasMoving = false;
+    this.isStopping = false;
+    this.pendingRouteWrite = Promise.resolve();
     this.notify();
 
     logger.info({

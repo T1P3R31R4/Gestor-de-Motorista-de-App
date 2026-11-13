@@ -1,6 +1,7 @@
 import {
   discardShift,
   getGhostActiveShiftId,
+  getAllSettings,
   getShiftById,
   getTrackingAutoEnabled,
   getTrackingBlackouts,
@@ -8,6 +9,7 @@ import {
   isGhostTrackingPaused,
   pauseGhostTracking,
   setGhostActiveShiftId,
+  saveSetting,
   updateShiftRoute,
   updateShiftStatus,
 } from '@/database/services';
@@ -31,6 +33,9 @@ export const ACTION_DISCARD_TRIP = 'ACTION_DISCARD_TRIP';
 export const ACTION_FINISH_TRIP = 'ACTION_FINISH_TRIP';
 
 export const GHOST_MIN_SPEED_KMH = 15; // Velocidade mínima em km/h para detecção em veículo
+const GHOST_MAX_PLAUSIBLE_SPEED_KMH = 160;
+const GHOST_MAX_ACCURACY_METERS = 80;
+const GHOST_REQUIRED_MOVING_BATCHES = 2;
 export const GHOST_INACTIVITY_THRESHOLD_MS = 5 * 60 * 1000; // 5 minutos de inatividade
 
 let responseSubscription: Notifications.Subscription | null = null;
@@ -213,33 +218,75 @@ TaskManager.defineTask(GHOST_LOCATION_TASK, async ({ data, error }) => {
   if (!locations || locations.length === 0) return;
 
   const latestLocation = locations[locations.length - 1];
-  const { latitude, longitude, speed } = latestLocation.coords;
-  const speedKmH = speed !== null && speed >= 0 ? speed * 3.6 : 0;
+  const { latitude, longitude, speed, accuracy } = latestLocation.coords;
   const timestamp = latestLocation.timestamp || Date.now();
+  if (
+    !Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+    latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180 ||
+    (accuracy != null && (!Number.isFinite(accuracy) || accuracy > GHOST_MAX_ACCURACY_METERS))
+  ) {
+    return;
+  }
+
+  // Uma atualização em background pode conter somente UMA posição. Persistir
+  // a amostra anterior permite calcular velocidade também ENTRE callbacks.
+  const settings = await getAllSettings();
+  const previousStored = settings['ghost_last_location'];
+  let previousSample: { latitude: number; longitude: number; timestamp: number; accuracy: number | null } | null = null;
+  if (previousStored) {
+    try {
+      const parsed = JSON.parse(previousStored);
+      if (
+        Number.isFinite(parsed.latitude) && Number.isFinite(parsed.longitude) &&
+        Number.isFinite(parsed.timestamp)
+      ) previousSample = parsed;
+    } catch {
+      // Recupera automaticamente uma amostra inválida.
+    }
+  }
+  const previousLocation = locations.length >= 2 ? locations[locations.length - 2] : null;
+  if (previousLocation) {
+    previousSample = {
+      latitude: previousLocation.coords.latitude,
+      longitude: previousLocation.coords.longitude,
+      timestamp: previousLocation.timestamp,
+      accuracy: previousLocation.coords.accuracy,
+    };
+  }
+  await saveSetting('ghost_last_location', JSON.stringify({ latitude, longitude, timestamp, accuracy }));
+
+  const nativeSpeedKmH = speed != null && Number.isFinite(speed) && speed >= 0 ? speed * 3.6 : 0;
+  let inferredSpeedKmH = 0;
+  if (previousSample) {
+    const dtMs = timestamp - previousSample.timestamp;
+    const previousAccuracy = previousSample.accuracy;
+    if (
+      dtMs >= 4000 && dtMs <= 120000 &&
+      Number.isFinite(previousSample.latitude) && Number.isFinite(previousSample.longitude) &&
+      (previousAccuracy == null || (Number.isFinite(previousAccuracy) && previousAccuracy <= GHOST_MAX_ACCURACY_METERS))
+    ) {
+      const distKm = calculateDistanceKm(previousSample.latitude, previousSample.longitude, latitude, longitude);
+      const distMeters = distKm * 1000;
+      const noiseMargin = Math.max(20, accuracy ?? 0, previousAccuracy ?? 0);
+      const candidate = distKm / (dtMs / 3600000);
+      if (distMeters > noiseMargin && Number.isFinite(candidate) && candidate <= GHOST_MAX_PLAUSIBLE_SPEED_KMH) {
+        inferredSpeedKmH = candidate;
+      }
+    }
+  }
+  const speedKmH = Math.max(nativeSpeedKmH, inferredSpeedKmH);
 
   const activeShiftId = await getGhostActiveShiftId().catch(() => null);
 
   if (!activeShiftId) {
-    // Nenhuma viagem em andamento. Checa se o usuário iniciou deslocamento em veículo.
-    // Calcula velocidade por delta de tempo/distância se a velocidade nativa for 0 ou nula (comum no Android com Accuracy.Balanced)
-    let effectiveSpeedKmH = speedKmH;
-    if (locations.length >= 2 && effectiveSpeedKmH < GHOST_MIN_SPEED_KMH) {
-      const prevLoc = locations[locations.length - 2];
-      const prevTime = prevLoc.timestamp || timestamp;
-      const dtHours = Math.max((timestamp - prevTime) / 3600000, 0.0001);
-      const distKm = calculateDistanceKm(
-        prevLoc.coords.latitude,
-        prevLoc.coords.longitude,
-        latitude,
-        longitude
-      );
-      const calculatedSpeed = distKm / dtHours;
-      if (Number.isFinite(calculatedSpeed) && calculatedSpeed > effectiveSpeedKmH) {
-        effectiveSpeedKmH = calculatedSpeed;
-      }
-    }
-
-    if (effectiveSpeedKmH >= GHOST_MIN_SPEED_KMH) {
+    // Exige confirmação em dois lotes consecutivos para reduzir falsos
+    // positivos causados por saltos isolados de GPS.
+    const recentMovingBatches = Number(settings['ghost_moving_batches'] || 0);
+    const isPlausiblyMoving = speedKmH >= GHOST_MIN_SPEED_KMH && speedKmH <= GHOST_MAX_PLAUSIBLE_SPEED_KMH;
+    const movingBatches = isPlausiblyMoving ? Math.min(recentMovingBatches + 1, GHOST_REQUIRED_MOVING_BATCHES) : 0;
+    await saveSetting('ghost_moving_batches', String(movingBatches));
+    if (movingBatches >= GHOST_REQUIRED_MOVING_BATCHES) {
+      const effectiveSpeedKmH = speedKmH;
       try {
         const initialPoints: LocationPoint[] = [
           {
@@ -258,6 +305,7 @@ TaskManager.defineTask(GHOST_LOCATION_TASK, async ({ data, error }) => {
         });
 
         await setGhostActiveShiftId(newShiftId);
+        await saveSetting('ghost_moving_batches', '0');
 
         // Dispara notificação com as ações [Registrar] / [Descartar]
         await Notifications.scheduleNotificationAsync({
@@ -412,7 +460,6 @@ export async function startGhostTrackingService(): Promise<void> {
     timeInterval: 10000,
     distanceInterval: 15,
     deferredUpdatesInterval: 10000,
-    showsBackgroundLocationIndicator: true,
     foregroundService: {
       notificationTitle: 'Gestor Motorista - Rastreamento Fantasma',
       notificationBody: 'Monitorando deslocamentos em segundo plano.',
@@ -441,8 +488,8 @@ export async function stopGhostTrackingService(): Promise<void> {
 export async function syncGhostTrackingState(): Promise<void> {
   const autoEnabled = await getTrackingAutoEnabled().catch(() => false);
   if (autoEnabled) {
-    await startGhostTrackingService().catch(() => {});
+    await startGhostTrackingService();
   } else {
-    await stopGhostTrackingService().catch(() => {});
+    await stopGhostTrackingService();
   }
 }

@@ -18,7 +18,7 @@ import { computeMaintenanceForecast } from '@/utils/maintenanceForecast';
 import { requestCascadingTrackingPermissions } from '@/utils/trackingPermissions';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import {
   Alert,
   Modal,
@@ -59,14 +59,17 @@ function DashboardPasseio() {
   const [summaryDistanciaGps, setSummaryDistanciaGps] = useState(0);
   const [summaryCoordinates, setSummaryCoordinates] = useState<RouteCoordinate[]>([]);
   const [isSavingSummary, setIsSavingSummary] = useState(false);
+  // Evita dupla finalização e reativação pelo useFocusEffect enquanto salva.
+  const isFinalizingRef = useRef(false);
 
   useFocusEffect(
     useCallback(() => {
       void atualizarDados();
 
       // Só verifica retomada se o modal de finalização NÃO estiver aberto
-      if (veiculoAtivo?.id && !summaryModalVisible) {
+      if (veiculoAtivo?.id && !summaryModalVisible && !isFinalizingRef.current) {
         getOpenShift(veiculoAtivo.id).then((openShift) => {
+          if (isFinalizingRef.current) return;
           if (openShift && (openShift.car_function === 'passeio' || !openShift.car_function)) {
             setActiveShiftPasseioId(openShift.id);
             if (!locationTrackingService.getState().isTracking) {
@@ -147,6 +150,8 @@ function DashboardPasseio() {
   };
 
   const handleFinalizarDeslocamento = async () => {
+    if (isFinalizingRef.current) return;
+    isFinalizingRef.current = true;
     logger.info({
       context: 'handleFinalizarDeslocamento',
       message: `Usuário solicitou finalizar deslocamento. Shift atual: ${activeShiftPasseioId}`,
@@ -200,10 +205,7 @@ function DashboardPasseio() {
       }
 
       // 3. Para o serviço de rastreamento com segurança e aguarda salvar a rota final no SQLite
-      const stopResult = await locationTrackingService.stopTracking().catch((err) => {
-        logger.warn({ context: 'handleFinalizarDeslocamento', message: 'Erro ao parar rastreamento', error: err });
-        return null;
-      });
+      const stopResult = await locationTrackingService.stopTracking();
 
       if (stopResult && stopResult.points.length > 0 && pointsToUse.length === 0) {
         pointsToUse = stopResult.points;
@@ -227,6 +229,7 @@ function DashboardPasseio() {
       // 5. Exibe o modal
       setSummaryModalVisible(true);
     } catch (error) {
+      isFinalizingRef.current = false;
       logger.error({ context: 'handleFinalizarDeslocamento', message: 'Erro ao finalizar deslocamento', error });
       Alert.alert('Erro', 'Ocorreu uma falha ao preparar o resumo do deslocamento.');
     }
@@ -241,6 +244,7 @@ function DashboardPasseio() {
     if (!activeShiftPasseioId) {
       logger.warn({ context: 'handleConfirmarResumoPasseio', message: 'activeShiftPasseioId não encontrado.' });
       setSummaryModalVisible(false);
+      isFinalizingRef.current = false;
       return;
     }
 
@@ -283,6 +287,7 @@ function DashboardPasseio() {
       setActiveShiftPasseioId(null);
       setSummaryModalVisible(false);
       await atualizarDados();
+      isFinalizingRef.current = false;
 
       Alert.alert(
         'Sucesso! 🎉',
@@ -488,7 +493,11 @@ function DashboardPasseio() {
       {/* Modal de Resumo com Mapa */}
       <RouteSummaryModal
         visible={summaryModalVisible}
-        onClose={() => setSummaryModalVisible(false)}
+        onClose={() => {
+          if (isSavingSummary) return;
+          setSummaryModalVisible(false);
+          isFinalizingRef.current = false;
+        }}
         onConfirm={handleConfirmarResumoPasseio}
         kmInicial={summaryKmInicial}
         distanciaGpsKm={summaryDistanciaGps}
