@@ -378,10 +378,8 @@ const assetsPath = path.join(__dirname, '..', 'assets', 'mock-backup-3veiculos-6
 fs.writeFileSync(assetsPath, jsonContent, 'utf8');
 console.log('Arquivo salvo com sucesso em:', assetsPath);
 
-// Salva também na raiz do projeto para conveniência
-const rootPath = path.join(__dirname, '..', 'mock-backup-3veiculos-6meses.json');
-fs.writeFileSync(rootPath, jsonContent, 'utf8');
-console.log('Arquivo salvo com sucesso em:', rootPath);
+// O mock canônico é salvo apenas em assets/ para evitar duplicação na raiz.
+// Os testes automatizados usam este caminho.
 
 console.log('Resumo do Mock Gerado:');
 console.log('- Veículos:', mock.tables.vehicles.length);

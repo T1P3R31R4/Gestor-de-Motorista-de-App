@@ -56,3 +56,7 @@ Desktop.ini
 
 # Ignore o template de exemplo se ainda tiver sobras
 app-example/
+# Organizacao local de materiais auxiliares - Gestor Motorista
+/local-workspace/
+# Protecao caso o gerador antigo volte a criar o mock na raiz
+/mock-backup-3veiculos-6meses.json
