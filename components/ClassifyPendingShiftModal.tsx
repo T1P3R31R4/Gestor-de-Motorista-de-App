@@ -10,6 +10,7 @@ import {
 } from '@/database/services';
 import { analyzeRouteCoverage } from '@/utils/trackingRoute';
 import { gpsDistanceKm } from '@/utils/gpsTrackEngine';
+import { getActivityRecognitionDiagnostic } from '@/utils/activityRecognition';
 import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import { logger } from '@/utils/logger';
@@ -215,6 +216,7 @@ export default function ClassifyPendingShiftModal({
                 },
                 lastAnomaly,
                 originDiagnostic,
+                activityRecognition: getActivityRecognitionDiagnostic(),
                 points: routeCoords,
               };
               const file = new File(Paths.cache, `gestor-gps-diag-${currentShift.id}-${Date.now()}.json`);

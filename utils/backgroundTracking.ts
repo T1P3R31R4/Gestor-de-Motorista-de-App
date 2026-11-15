@@ -29,6 +29,7 @@ import * as Notifications from 'expo-notifications';
 import * as TaskManager from 'expo-task-manager';
 import { Platform } from 'react-native';
 import { ensureTrackingSchemaReady } from '@/database/initialize';
+import { syncActivityRecognition } from '@/utils/activityRecognition';
 
 export const GHOST_LOCATION_TASK = 'GHOST_LOCATION_TASK';
 
@@ -605,8 +606,12 @@ export async function syncGhostTrackingState(): Promise<void> {
   if (await getManualActiveShiftId().catch(() => null)) return;
   const autoEnabled = await getTrackingAutoEnabled().catch(() => false);
   if (autoEnabled) {
+    // API nativa complementar. Se indisponível, GPS permanece funcional.
+    // Não determina início/fim de deslocamentos nesta Etapa 3.
+    await syncActivityRecognition(true);
     await startGhostTrackingService();
   } else {
+    await syncActivityRecognition(false);
     await stopGhostTrackingService();
   }
 }

@@ -9,6 +9,7 @@ import {
   TrackingBlackout,
 } from '@/database/services';
 import { syncGhostTrackingState } from '@/utils/backgroundTracking';
+import { getActivityRecognitionDiagnostic } from '@/utils/activityRecognition';
 import { formatTimeInput, isValidTime } from '@/utils/blackoutRules';
 import { logger } from '@/utils/logger';
 import { requestCascadingTrackingPermissions } from '@/utils/trackingPermissions';
@@ -41,6 +42,7 @@ const WEEK_DAYS = [
 export default function ConfigRastreamentoScreen() {
   const insets = useSafeAreaInsets();
   const [trackingAuto, setTrackingAuto] = useState(false);
+  const [activityMonitor, setActivityMonitor] = useState<ReturnType<typeof getActivityRecognitionDiagnostic> | null>(null);
   const [blackouts, setBlackouts] = useState<TrackingBlackout[]>([]);
   const [isAddingBlackout, setIsAddingBlackout] = useState(false);
   const [newStartTime, setNewStartTime] = useState('22:00');
@@ -60,6 +62,7 @@ export default function ConfigRastreamentoScreen() {
           if (cancelled) return;
           setTrackingAuto(trackingEnabled);
           setBlackouts(blackoutsList);
+          setActivityMonitor(getActivityRecognitionDiagnostic());
         } catch (error) {
           logger.error({ context: 'ConfigRastreamento.load', message: 'Falha ao carregar configurações de rastreamento.', error });
           if (!cancelled) {
@@ -100,6 +103,7 @@ export default function ConfigRastreamentoScreen() {
       await setTrackingAutoEnabled(value);
       setTrackingAuto(value);
       await syncGhostTrackingState().catch(() => {});
+      setActivityMonitor(getActivityRecognitionDiagnostic());
 
       if (value) {
         Alert.alert(
@@ -226,6 +230,16 @@ export default function ConfigRastreamentoScreen() {
             {trackingAuto ? 'Rastreamento inteligente ATIVO' : 'Rastreamento automático PAUSADO'}
           </Text>
         </View>
+        <Text style={[styles.cardDesc, { marginTop: 10, fontSize: 12 }]}>
+          Reconhecimento veicular (Android): {activityMonitor?.registered
+            ? 'monitorando transições'
+            : activityMonitor?.available
+              ? 'não ativo (GPS permanece disponível)'
+              : 'módulo nativo indisponível nesta APK'}
+        </Text>
+        <Text style={[styles.cardDesc, { marginTop: 4, fontSize: 12 }]}>
+          Eventos de movimento recentes: {activityMonitor?.events.length ?? 0}. Diagnóstico auxiliar, sem alterar o trajeto GPS.
+        </Text>
       </View>
 
       {/* Card Janelas de Bloqueio (Blackouts) */}
