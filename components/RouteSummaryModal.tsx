@@ -1,5 +1,6 @@
 import { colors } from '@/constants/AppColors';
-import { downsampleCoordinates, RouteCoordinate, sanitizeRouteCoordinates } from '@/utils/distance';
+import { RouteCoordinate, sanitizeRouteCoordinates } from '@/utils/distance';
+import { displayRouteSegments } from '@/utils/trackingRoute';
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -42,7 +43,7 @@ export interface RouteSummaryModalProps {
   onConfirm: (finalKm: number) => Promise<void> | void;
   kmInicial: number;
   distanciaGpsKm: number;
-  routeCoordinates: { latitude: number; longitude: number }[];
+  routeCoordinates: { latitude: number; longitude: number; timestamp?: number }[];
   title?: string;
   confirmText?: string;
   isSaving?: boolean;
@@ -73,31 +74,17 @@ export default function RouteSummaryModal({
     }
   }, [visible]);
 
-  // Sanitização estrita de coordenadas (filtra NaNs, strings, vazios e objetos malformados)
-  const validCoords = useMemo(() => {
-    return sanitizeRouteCoordinates(routeCoordinates);
-  }, [routeCoordinates]);
-
-  // Reduz densidade para renderização suave e sem OOM no MapView
-  const displayCoords = useMemo(() => {
-    return downsampleCoordinates(validCoords, 400);
-  }, [validCoords]);
-
-  // Validação estrita para renderização segura do <Polyline> (mínimo 2 pontos válidos)
-  const hasValidPolyline = useMemo(() => {
-    return (
-      displayCoords.length >= 2 &&
-      displayCoords.every(
-        (p) =>
-          typeof p.latitude === 'number' &&
-          !isNaN(p.latitude) &&
-          Number.isFinite(p.latitude) &&
-          typeof p.longitude === 'number' &&
-          !isNaN(p.longitude) &&
-          Number.isFinite(p.longitude)
-      )
-    );
-  }, [displayCoords]);
+  // Preserva timestamps até dividir lacunas; sanitizar apenas lat/lon aqui
+  // conectaria novamente pontos sem cobertura GPS.
+  const routePresentation = useMemo(
+    () => displayRouteSegments(routeCoordinates, 400),
+    [routeCoordinates]
+  );
+  const displayCoords = useMemo(
+    () => routePresentation.segments.flat(),
+    [routePresentation]
+  );
+  const hasValidPolyline = routePresentation.segments.some((segment) => segment.length >= 2);
 
   const effectiveDist = Math.max(Number.isFinite(distanciaGpsKm) ? distanciaGpsKm : 0, 0);
   const effectiveStartKm = Number.isFinite(kmInicial) ? kmInicial : 0;
@@ -269,13 +256,27 @@ export default function RouteSummaryModal({
                   }
                 }}
               >
-                {hasValidPolyline && Polyline && (
+                {hasValidPolyline && Polyline && routePresentation.segments.map((segment, index) => (
+                  segment.length >= 2 ? (
+                    <Polyline
+                      key={`route-segment-${index}`}
+                      coordinates={segment}
+                      strokeColor={colors.primary}
+                      strokeWidth={4}
+                    />
+                  ) : null
+                ))}
+                {/* Trechos amostrados com pouca densidade: linha laranja indica
+                    ligação estimada entre fixes, NÃO uma rua confirmada. */}
+                {Polyline && routePresentation.sparseEdges.map((edge, index) => (
                   <Polyline
-                    coordinates={displayCoords}
-                    strokeColor={colors.primary}
-                    strokeWidth={4}
+                    key={`route-uncertain-${index}`}
+                    coordinates={edge}
+                    strokeColor={colors.warning}
+                    strokeWidth={5}
+                    lineDashPattern={[8, 7]}
                   />
-                )}
+                ))}
                 {Marker && displayCoords.length >= 1 && (
                   <Marker
                     coordinate={{
@@ -311,6 +312,26 @@ export default function RouteSummaryModal({
               </View>
             )}
           </View>
+
+          {routePresentation.gapCount > 0 && (
+            <View style={{ flexDirection: 'row', alignItems: 'flex-start', padding: 12, marginBottom: 14, borderRadius: 10, backgroundColor: 'rgba(251,197,49,0.10)' }}>
+              <Ionicons name="warning-outline" size={19} color={colors.warning} style={{ marginRight: 8, marginTop: 2 }} />
+              <Text style={{ color: colors.textSecondary, flex: 1, fontSize: 13 }}>
+                Possível falha de cobertura GPS em {routePresentation.gapCount} {routePresentation.gapCount === 1 ? 'trecho' : 'trechos'}.
+                O mapa não liga esses pontos por uma reta. A distância medida pode estar incompleta; confira o hodômetro.
+              </Text>
+            </View>
+          )}
+
+          {routePresentation.sparseEdges.length > 0 && (
+            <View style={{ flexDirection: 'row', alignItems: 'flex-start', padding: 12, marginBottom: 14, borderRadius: 10, backgroundColor: 'rgba(251,197,49,0.10)' }}>
+              <Ionicons name="warning-outline" size={19} color={colors.warning} style={{ marginRight: 8, marginTop: 2 }} />
+              <Text style={{ color: colors.textSecondary, flex: 1, fontSize: 13 }}>
+                {routePresentation.sparseEdges.length} trecho(s) com poucos pontos GPS, destacados em laranja.
+                O caminho real pode ter curvas não registradas. A distância é estimada; confira o hodômetro.
+              </Text>
+            </View>
+          )}
 
           {/* Cards de Métricas do Trajeto */}
           <View style={styles.statsRow}>

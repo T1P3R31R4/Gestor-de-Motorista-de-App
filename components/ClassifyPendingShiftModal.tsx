@@ -3,11 +3,14 @@ import {
   classifyPendingShift,
   discardShift,
   getPendingShiftsToClassify,
+  getAllSettings,
   listVehicles,
   type ShiftRow,
   type VehicleRow,
 } from '@/database/services';
-import { calculateDistanceKm, downsampleCoordinates } from '@/utils/distance';
+import { analyzeRouteCoverage, measuredRouteDistanceKm } from '@/utils/trackingRoute';
+import { File, Paths } from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
 import { logger } from '@/utils/logger';
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useState } from 'react';
@@ -105,14 +108,8 @@ export default function ClassifyPendingShiftModal({
       try {
         const coords = JSON.parse(shift.route_polyline);
         if (Array.isArray(coords)) {
-          for (let i = 1; i < coords.length; i++) {
-            distKm += calculateDistanceKm(
-              coords[i - 1].latitude,
-              coords[i - 1].longitude,
-              coords[i].latitude,
-              coords[i].longitude
-            );
-          }
+          // Não computar distância fictícia entre fixes separados por falha GPS.
+          distKm = measuredRouteDistanceKm(coords, true);
         }
       } catch {
         distKm = 0;
@@ -140,20 +137,101 @@ export default function ClassifyPendingShiftModal({
       const parsed = JSON.parse(currentShift.route_polyline);
       if (!Array.isArray(parsed)) return { routeCoords: [], distanceCalculatedKm: 0 };
 
-      let d = 0;
-      for (let i = 1; i < parsed.length; i++) {
-        d += calculateDistanceKm(
-          parsed[i - 1].latitude,
-          parsed[i - 1].longitude,
-          parsed[i].latitude,
-          parsed[i].longitude
-        );
-      }
-      return { routeCoords: downsampleCoordinates(parsed, 400), distanceCalculatedKm: d };
+      const d = measuredRouteDistanceKm(parsed, true);
+      // A simplificação agora ocorre POR SEGMENTO no modal de mapa.
+      return { routeCoords: parsed, distanceCalculatedKm: d };
     } catch {
       return { routeCoords: [], distanceCalculatedKm: 0 };
     }
   }, [currentShift]);
+
+  /** Exportação local, somente por ação explícita: contém coordenadas pessoais. */
+  const handleExportGpsDiagnostic = () => {
+    if (!currentShift || routeCoords.length === 0) return;
+
+    Alert.alert(
+      'Exportar diagnóstico GPS',
+      'O arquivo contém coordenadas, horários e pontos do seu deslocamento. Compartilhe somente com quem você confiar. Nenhum dado será enviado automaticamente.',
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        {
+          text: 'Gerar e compartilhar',
+          onPress: () => { void (async () => {
+            try {
+              if (!(await Sharing.isAvailableAsync())) {
+                Alert.alert('Indisponível', 'O compartilhamento de arquivos não está disponível neste dispositivo.');
+                return;
+              }
+              const settings = await getAllSettings();
+              let lastAnomaly: unknown = null;
+              try {
+                const parsed = JSON.parse(settings['ghost_gps_last_anomaly'] || 'null');
+                if (parsed?.shiftId === currentShift.id) lastAnomaly = parsed;
+              } catch { /* Sem diagnóstico anterior. */ }
+
+              let originDiagnostic: unknown = null;
+              try {
+                const parsed = JSON.parse(settings['ghost_gps_origin_last'] || 'null');
+                if (parsed?.shiftId === currentShift.id) originDiagnostic = parsed;
+              } catch { /* sem metadados de origem */ }
+              const coverage = analyzeRouteCoverage(routeCoords);
+              const rawDistanceKm = measuredRouteDistanceKm(routeCoords, false);
+              const legs = routeCoords.slice(1).map((point, idx) => {
+                const prev = routeCoords[idx];
+                const t0 = typeof prev.timestamp === 'number' ? prev.timestamp : NaN;
+                const t1 = typeof point.timestamp === 'number' ? point.timestamp : NaN;
+                const dtSeconds = Number.isFinite(t0) && Number.isFinite(t1) ? (t1 - t0) / 1000 : null;
+                // Metros em cada salto calculados sobre a rota original, não uma via inventada.
+                const r = Math.PI / 180;
+                const dLat = (point.latitude - prev.latitude) * r;
+                const dLon = (point.longitude - prev.longitude) * r;
+                const a = Math.sin(dLat / 2) ** 2 + Math.cos(prev.latitude * r) * Math.cos(point.latitude * r) * Math.sin(dLon / 2) ** 2;
+                const distanceMeters = 12742000 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+                return {
+                  fromPoint: idx,
+                  toPoint: idx + 1,
+                  dtSeconds,
+                  distanceMeters: Math.round(distanceMeters),
+                  inferredSpeedKmh: dtSeconds != null && dtSeconds > 0
+                    ? Math.round(distanceMeters / dtSeconds * 3.6) : null,
+                };
+              });
+              const report = {
+                version: 'piloto-v6.3-diag',
+                createdAt: new Date().toISOString(),
+                trip: {
+                  id: currentShift.id,
+                  startTime: currentShift.start_time,
+                  endTime: currentShift.end_time,
+                },
+                metrics: {
+                  points: routeCoords.length,
+                  gpsDistanceShownKm: distanceCalculatedKm,
+                  allStraightEdgesKm: rawDistanceKm,
+                  detectedGapCount: coverage.gapCount,
+                  longestDetectedGapSeconds: coverage.longestGapSeconds,
+                  longEdges: legs.filter((leg) => leg.distanceMeters >= 100),
+                },
+                lastAnomaly,
+                originDiagnostic,
+                points: routeCoords,
+              };
+              const file = new File(Paths.cache, `gestor-gps-diag-${currentShift.id}-${Date.now()}.json`);
+              file.create();
+              await file.write(JSON.stringify(report, null, 2));
+              await Sharing.shareAsync(file.uri, {
+                mimeType: 'application/json',
+                dialogTitle: 'Compartilhar diagnóstico do Gestor Motorista',
+              });
+            } catch (error) {
+              logger.warn({ context: 'ClassifyPendingShiftModal.exportGps', message: 'Falha ao exportar diagnóstico GPS', error });
+              Alert.alert('Erro', 'Não foi possível gerar o arquivo de diagnóstico GPS.');
+            }
+          })(); },
+        },
+      ]
+    );
+  };
 
   const handleSelectVehicle = (vec: VehicleRow) => {
     setSelectedVehicleId(vec.id);
@@ -338,6 +416,18 @@ export default function ClassifyPendingShiftModal({
                   >
                     <Ionicons name="map" size={18} color={colors.primary} />
                     <Text style={styles.btnViewMapText}>Visualizar Rota no Mapa</Text>
+                  </TouchableOpacity>
+                )}
+                {routeCoords.length > 0 && Platform.OS !== 'web' && (
+                  <TouchableOpacity
+                    onPress={handleExportGpsDiagnostic}
+                    style={{ paddingVertical: 12, alignItems: 'center' }}
+                    accessibilityRole="button"
+                    accessibilityLabel="Exportar diagnóstico GPS da viagem"
+                  >
+                    <Text style={{ color: colors.textSecondary, fontSize: 12 }}>
+                      Exportar diagnóstico GPS (teste)
+                    </Text>
                   </TouchableOpacity>
                 )}
               </View>

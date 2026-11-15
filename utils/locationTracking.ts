@@ -1,4 +1,5 @@
-import { updateShiftRoute } from '@/database/services';
+import { mergeShiftRoutePoints } from '@/database/services';
+import { measuredRouteDistanceKm } from '@/utils/trackingRoute';
 import { calculateDistanceKm, downsampleCoordinates } from '@/utils/distance';
 import { logger } from '@/utils/logger';
 import { requestCascadingTrackingPermissions } from '@/utils/trackingPermissions';
@@ -53,7 +54,7 @@ try {
 const INACTIVITY_THRESHOLD_MS = 5 * 60 * 1000; // 5 minutos de inatividade
 const MIN_DISTANCE_RECORD_KM = 0.015; // 15 metros mínimos para registrar ponto no array
 const MIN_JITTER_DISTANCE_KM = 0.005; // 5 metros mínimos para acumular distância
-const MAX_STORED_POINTS = 600; // Limite máximo de pontos em memória (evita OOM no A30)
+const MAX_STORED_POINTS = 1600; // Proteção de memória, simplificando curvas (não amostra por índice)
 
 class LocationTrackingService {
   private state: TrackingState = {
@@ -74,6 +75,7 @@ class LocationTrackingService {
   private listeners: Set<(state: TrackingState) => void> = new Set();
   private pointsSinceLastDbSave = 0;
   private wasMoving = false;
+  private lastMeasuredPoint: LocationPoint | null = null;
   private isStopping = false;
   // Encadeia as gravações periódicas para impedir UPDATE atrasado de
   // sobrescrever a rota final durante o encerramento.
@@ -126,7 +128,7 @@ class LocationTrackingService {
     }
 
     // Sanitiza e reduz pontos iniciais se houver muitos
-    const sanitizedInitialPoints = downsampleCoordinates(initialPoints || [], 300);
+    const sanitizedInitialPoints = downsampleCoordinates(initialPoints || [], 1200);
 
     let initialDistance = 0;
     for (let i = 1; i < sanitizedInitialPoints.length; i++) {
@@ -152,6 +154,7 @@ class LocationTrackingService {
     this.inactivityNotified = false;
     this.pointsSinceLastDbSave = 0;
     this.wasMoving = false;
+    this.lastMeasuredPoint = sanitizedInitialPoints[sanitizedInitialPoints.length - 1] ?? null;
     this.isStopping = false;
     this.pendingRouteWrite = Promise.resolve();
     this.notify();
@@ -176,66 +179,56 @@ class LocationTrackingService {
   private handleLocationUpdate(location: Location.LocationObject) {
     if (!this.state.isTracking || this.isStopping) return;
 
-    const { latitude, longitude, speed } = location.coords;
-    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return;
+    const { latitude, longitude, speed, accuracy } = location.coords;
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+      latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180 ||
+      (accuracy != null && (!Number.isFinite(accuracy) || accuracy > 80))) return;
 
     const timestamp = location.timestamp || Date.now();
-    // Converte m/s para km/h
     const speedKmH = speed !== null && speed >= 0 ? speed * 3.6 : 0;
-
     const newPoint: LocationPoint = {
-      latitude,
-      longitude,
-      timestamp,
+      latitude, longitude, timestamp,
       speed: Math.round(speedKmH * 10) / 10,
     };
 
-    let addedDistance = 0;
     const lastPoint = this.state.points[this.state.points.length - 1];
-
-    if (lastPoint) {
-      const dist = calculateDistanceKm(
-        lastPoint.latitude,
-        lastPoint.longitude,
-        latitude,
-        longitude
+    const lastMeasured = this.lastMeasuredPoint;
+    let addedDistance = 0;
+    if (lastMeasured) {
+      const stepKm = calculateDistanceKm(
+        lastMeasured.latitude, lastMeasured.longitude, latitude, longitude
       );
-
-      // Só acumula distância se o deslocamento for maior que o limiar de jitter do GPS
-      if (dist >= MIN_JITTER_DISTANCE_KM) {
-        addedDistance = dist;
+      const dt = timestamp - lastMeasured.timestamp;
+      // Salto de GPS ou posição atrasada não devem contaminar o odômetro.
+      if (dt <= 0 || (stepKm > 0.05 && stepKm / (dt / 3600000) > 180)) return;
+      if (stepKm >= MIN_JITTER_DISTANCE_KM) {
+        addedDistance = stepKm;
+        this.lastMeasuredPoint = newPoint;
       }
+    } else {
+      this.lastMeasuredPoint = newPoint;
     }
 
     const isMoving = speedKmH >= 3.0 || addedDistance >= 0.02;
     const now = Date.now();
-
     if (isMoving) {
       this.state.lastMovementTime = now;
       this.inactivityNotified = false;
     }
 
-    // =========================================================================
-    // FILTRAGEM E REDUÇÃO DE PONTOS (PREVENÇÃO DE OOM NO A30)
-    // =========================================================================
-    // Só adiciona o ponto ao array se:
-    // 1. É o primeiro ponto da rota
-    // 2. OU o deslocamento em relação ao último ponto gravado for >= 15 metros
-    // 3. OU o carro parou depois de estar em movimento (registra a parada)
-    const shouldAddPoint =
-      !lastPoint ||
-      addedDistance >= MIN_DISTANCE_RECORD_KM ||
+    const distanceFromStored = lastPoint
+      ? calculateDistanceKm(lastPoint.latitude, lastPoint.longitude, latitude, longitude)
+      : 0;
+    const shouldAddPoint = !lastPoint ||
+      distanceFromStored >= MIN_DISTANCE_RECORD_KM ||
       (this.wasMoving && !isMoving);
-
     this.wasMoving = isMoving;
 
     if (shouldAddPoint) {
       this.state.points.push(newPoint);
       this.pointsSinceLastDbSave++;
-
-      // Se o array exceder o limite seguro de memória, reduz a densidade pela metade
       if (this.state.points.length >= MAX_STORED_POINTS) {
-        this.state.points = downsampleCoordinates(this.state.points, 300);
+        this.state.points = downsampleCoordinates(this.state.points, 1200);
       }
     }
 
@@ -245,12 +238,13 @@ class LocationTrackingService {
     // Salva no banco de dados a cada 10 novos pontos ou quando há movimento significativo
     if (this.state.shiftId && (this.pointsSinceLastDbSave >= 10 || addedDistance > 0.5)) {
       this.pointsSinceLastDbSave = 0;
-      const pointsToSave = downsampleCoordinates(this.state.points, 400);
+      const pointsToSave = [...this.state.points];
       const shiftId = this.state.shiftId;
-      const serializedPoints = JSON.stringify(pointsToSave);
       this.pendingRouteWrite = this.pendingRouteWrite
         .catch(() => {})
-        .then(() => updateShiftRoute(shiftId, serializedPoints))
+        .then(async () => {
+          await mergeShiftRoutePoints(shiftId, pointsToSave);
+        })
         .catch((error) => {
           logger.warn({
             context: 'LocationTracking.periodicSave',
@@ -339,44 +333,41 @@ class LocationTrackingService {
         !isNaN(p.longitude) &&
         Number.isFinite(p.longitude)
     );
-    const safePoints = downsampleCoordinates(sanitizedPoints, 400);
+    let safePoints = downsampleCoordinates(sanitizedPoints, 1600);
+    let finalDistanceKm = distanceKm;
 
-    // Salva o resumo da última viagem finalizada para consulta de emergência
-    this.lastFinishedTrip = {
-      shiftId,
-      points: safePoints,
-      distanceKm,
-      startKm,
-      suggestedKm,
-      durationSeconds,
-      completedAt: Date.now(),
-    };
-
-    // A finalização precisa aguardar os UPDATEs periódicos anteriores.
-    // Caso contrário, uma gravação antiga pode sobrescrever a rota final.
+    // Aguarda as escritas em primeiro plano e une os pontos que chegaram
+    // exclusivamente pela tarefa Android enquanto a tela estava apagada.
     try {
       await this.pendingRouteWrite;
-      if (shiftId && safePoints.length > 0) {
+      if (shiftId) {
+        safePoints = await mergeShiftRoutePoints(shiftId, safePoints);
+        finalDistanceKm = measuredRouteDistanceKm(safePoints);
         logger.info({
           context: 'LocationTracking.stopTracking',
-          message: `Persistindo ${safePoints.length} pontos no SQLite para o shift #${shiftId}...`,
-        });
-        await updateShiftRoute(shiftId, JSON.stringify(safePoints));
-        logger.info({
-          context: 'LocationTracking.stopTracking',
-          message: `Rota persistida com sucesso no SQLite para o shift #${shiftId}.`,
+          message: `Rota consolidada: ${safePoints.length} pontos, ${finalDistanceKm.toFixed(2)} km, shift #${shiftId}.`,
         });
       }
     } catch (dbErr) {
-      // Mantém a sessão e os pontos em memória para permitir nova tentativa.
       this.isStopping = false;
       logger.error({
         context: 'LocationTracking.stopTracking',
-        message: `Falha ao persistir rota final no SQLite para o shift #${shiftId}`,
+        message: `Falha ao consolidar rota final do shift #${shiftId}`,
         error: dbErr,
       });
       throw dbErr;
     }
+
+    const finalSuggestedKm = Math.round(startKm + finalDistanceKm);
+    this.lastFinishedTrip = {
+      shiftId,
+      points: safePoints,
+      distanceKm: finalDistanceKm,
+      startKm,
+      suggestedKm: finalSuggestedKm,
+      durationSeconds,
+      completedAt: Date.now(),
+    };
 
     // Limpa o estado interno SOMENTE após a promessa do banco de dados ser totalmente resolvida
     this.state = {
@@ -392,6 +383,7 @@ class LocationTrackingService {
     this.inactivityNotified = false;
     this.pointsSinceLastDbSave = 0;
     this.wasMoving = false;
+    this.lastMeasuredPoint = null;
     this.isStopping = false;
     this.pendingRouteWrite = Promise.resolve();
     this.notify();
@@ -403,9 +395,9 @@ class LocationTrackingService {
 
     return {
       points: safePoints,
-      distanceKm,
+      distanceKm: finalDistanceKm,
       startKm,
-      suggestedKm,
+      suggestedKm: finalSuggestedKm,
       durationSeconds,
     };
   }

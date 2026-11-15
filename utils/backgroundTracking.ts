@@ -1,23 +1,28 @@
 import {
   discardShift,
   getGhostActiveShiftId,
+  getManualActiveShiftId,
   getAllSettings,
   getShiftById,
   getTrackingAutoEnabled,
   getTrackingBlackouts,
   insertShift,
+  mergeShiftRoutePoints,
   isGhostTrackingPaused,
   pauseGhostTracking,
   setGhostActiveShiftId,
+  setManualActiveShiftId,
   saveSetting,
   updateShiftRoute,
   updateShiftStatus,
 } from '@/database/services';
 import { isBlackoutActive } from '@/utils/blackoutRules';
-import { calculateDistanceKm, downsampleCoordinates } from '@/utils/distance';
+import { calculateDistanceKm } from '@/utils/distance';
 import { locationTrackingService, type LocationPoint } from '@/utils/locationTracking';
 import { requestCascadingTrackingPermissions } from '@/utils/trackingPermissions';
 import { logger } from '@/utils/logger';
+import { analyzeRouteCoverage, mergeTrackedRoutePoints, type TrackedRoutePoint } from '@/utils/trackingRoute';
+import { recoverPreTripStart, updatePreTripBuffer } from '@/utils/preTripBuffer';
 import * as Location from 'expo-location';
 import * as Notifications from 'expo-notifications';
 import * as TaskManager from 'expo-task-manager';
@@ -34,7 +39,8 @@ export const ACTION_FINISH_TRIP = 'ACTION_FINISH_TRIP';
 
 export const GHOST_MIN_SPEED_KMH = 15; // Velocidade mínima em km/h para detecção em veículo
 const GHOST_MAX_PLAUSIBLE_SPEED_KMH = 160;
-const GHOST_MAX_ACCURACY_METERS = 80;
+const GHOST_MAX_ACCURACY_METERS = 80; // Mantido para o modo manual validado
+const GHOST_AUTO_MAX_ACCURACY_METERS = 50; // Mais rigor no automático
 const GHOST_REQUIRED_MOVING_BATCHES = 2;
 export const GHOST_INACTIVITY_THRESHOLD_MS = 5 * 60 * 1000; // 5 minutos de inatividade
 
@@ -195,67 +201,124 @@ TaskManager.defineTask(GHOST_LOCATION_TASK, async ({ data, error }) => {
   }
   if (!data) return;
 
-  // 1. Não interfere se houver gravação manual ativa em primeiro plano
-  if (locationTrackingService.getState().isTracking) {
+  const { locations } = data as { locations?: Location.LocationObject[] };
+  if (!locations?.length) return;
+
+  // Apenas contadores são persistidos para diagnóstico: nunca lat/lon nos logs.
+  const invalidFixCount = locations.filter((l) =>
+    !Number.isFinite(l.coords.latitude) || !Number.isFinite(l.coords.longitude) ||
+    Math.abs(l.coords.latitude) > 90 || Math.abs(l.coords.longitude) > 180
+  ).length;
+  const lowAccuracyCount = locations.filter((l) =>
+    l.coords.accuracy != null &&
+    (!Number.isFinite(l.coords.accuracy) || l.coords.accuracy > GHOST_MAX_ACCURACY_METERS)
+  ).length;
+
+  const batchPoints: TrackedRoutePoint[] = locations
+    .filter((l) => Number.isFinite(l.coords.latitude) && Number.isFinite(l.coords.longitude) &&
+      Math.abs(l.coords.latitude) <= 90 && Math.abs(l.coords.longitude) <= 180 &&
+      (l.coords.accuracy == null || (Number.isFinite(l.coords.accuracy) && l.coords.accuracy <= GHOST_MAX_ACCURACY_METERS)))
+    .map((l) => ({
+      latitude: l.coords.latitude,
+      longitude: l.coords.longitude,
+      timestamp: l.timestamp || Date.now(),
+      speed: l.coords.speed != null && l.coords.speed >= 0 ? l.coords.speed * 3.6 : null,
+      accuracy: l.coords.accuracy != null && Number.isFinite(l.coords.accuracy)
+        ? l.coords.accuracy : null,
+    }))
+    .sort((a, b) => a.timestamp - b.timestamp);
+  if (!batchPoints.length) {
+    const shiftId = await getGhostActiveShiftId().catch(() => null);
+    if (shiftId) {
+      await saveSetting('ghost_gps_last_anomaly', JSON.stringify({
+        shiftId, at: Date.now(), received: locations.length,
+        accepted: 0, invalidFixCount, lowAccuracyCount,
+      })).catch(() => {});
+    }
     return;
   }
 
-  // 2. Valida se o rastreamento automático está ativado
+  // O mesmo TaskManager atende deslocamentos manuais com a tela apagada.
+  // O identificador persistido no SQLite funciona também em execução headless.
+  const manualShiftId = await getManualActiveShiftId().catch(() => null);
+  if (manualShiftId) {
+    try {
+      const shift = await getShiftById(manualShiftId);
+      if (shift && shift.end_time === null && shift.status === 'pending') {
+        const saved = await mergeShiftRoutePoints(manualShiftId, batchPoints);
+        logger.info({ context: 'GHOST_LOCATION_TASK.manual', message: `GPS manual: lote=${batchPoints.length} pontos, rota=${saved.length} pontos, shift #${manualShiftId}.` });
+      }
+    } catch (err) {
+      logger.error({ context: 'GHOST_LOCATION_TASK.manual', message: 'Erro ao persistir lote GPS manual', error: err });
+    }
+    return;
+  }
+
+  // Não criar viagem automática paralela ao rastreamento manual em primeiro plano.
+  if (locationTrackingService.getState().isTracking) return;
   const autoEnabled = await getTrackingAutoEnabled().catch(() => false);
   if (!autoEnabled) return;
-
-  // 3. Valida se o rastreamento fantasma está pausado por debounce de descarte
   const isPaused = await isGhostTrackingPaused().catch(() => false);
   if (isPaused) return;
-
-  // 4. Valida se o momento atual NÃO está dentro de uma janela ativa de blackout
   const blackouts = await getTrackingBlackouts().catch(() => []);
   const now = new Date();
-  const isInBlackout = blackouts.some((b) => isBlackoutActive(now, b));
-  if (isInBlackout) return;
+  if (blackouts.some((b) => isBlackoutActive(now, b))) return;
 
-  const { locations } = data as { locations?: Location.LocationObject[] };
-  if (!locations || locations.length === 0) return;
-
-  const latestLocation = locations[locations.length - 1];
-  const { latitude, longitude, speed, accuracy } = latestLocation.coords;
-  const timestamp = latestLocation.timestamp || Date.now();
-  if (
-    !Number.isFinite(latitude) || !Number.isFinite(longitude) ||
-    latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180 ||
-    (accuracy != null && (!Number.isFinite(accuracy) || accuracy > GHOST_MAX_ACCURACY_METERS))
-  ) {
+  // O modo manual mantém a tolerância anterior (já validada em campo).
+  // No automático, fixes de baixa precisão não viram âncoras de geometria.
+  const autoPoints = batchPoints.filter((point) =>
+    point.accuracy == null || point.accuracy <= GHOST_AUTO_MAX_ACCURACY_METERS
+  );
+  if (autoPoints.length === 0) {
+    const shiftId = await getGhostActiveShiftId().catch(() => null);
+    if (shiftId) {
+      await saveSetting('ghost_gps_last_anomaly', JSON.stringify({
+        shiftId, at: Date.now(), received: locations.length, accepted: 0,
+        invalidFixCount, lowAccuracyCount: locations.length,
+      })).catch(() => {});
+    }
     return;
   }
+
+  const latestPoint = autoPoints[autoPoints.length - 1];
+  const { latitude, longitude, speed, accuracy, timestamp } = latestPoint;
 
   // Uma atualização em background pode conter somente UMA posição. Persistir
   // a amostra anterior permite calcular velocidade também ENTRE callbacks.
   const settings = await getAllSettings();
   const previousStored = settings['ghost_last_location'];
   let previousSample: { latitude: number; longitude: number; timestamp: number; accuracy: number | null } | null = null;
+  let previousStoredTimestamp = 0;
   if (previousStored) {
     try {
       const parsed = JSON.parse(previousStored);
       if (
         Number.isFinite(parsed.latitude) && Number.isFinite(parsed.longitude) &&
         Number.isFinite(parsed.timestamp)
-      ) previousSample = parsed;
+      ) {
+        previousSample = parsed;
+        previousStoredTimestamp = parsed.timestamp;
+      }
     } catch {
       // Recupera automaticamente uma amostra inválida.
     }
   }
-  const previousLocation = locations.length >= 2 ? locations[locations.length - 2] : null;
-  if (previousLocation) {
+  const previousPoint = autoPoints.length >= 2 ? autoPoints[autoPoints.length - 2] : null;
+  if (previousPoint) {
     previousSample = {
-      latitude: previousLocation.coords.latitude,
-      longitude: previousLocation.coords.longitude,
-      timestamp: previousLocation.timestamp,
-      accuracy: previousLocation.coords.accuracy,
+      latitude: previousPoint.latitude,
+      longitude: previousPoint.longitude,
+      timestamp: previousPoint.timestamp,
+      accuracy: previousPoint.accuracy ?? null,
     };
   }
-  await saveSetting('ghost_last_location', JSON.stringify({ latitude, longitude, timestamp, accuracy }));
+  // Lotes fora de ordem não devem retroceder a referência de detecção.
+  if (timestamp >= previousStoredTimestamp) {
+    await saveSetting('ghost_last_location', JSON.stringify({ latitude, longitude, timestamp, accuracy }));
+  }
 
-  const nativeSpeedKmH = speed != null && Number.isFinite(speed) && speed >= 0 ? speed * 3.6 : 0;
+  // A velocidade foi convertida para km/h ao normalizar LocationObject.
+  const nativeSpeedKmH = speed != null && Number.isFinite(speed) && speed >= 0 ? speed : 0;
   let inferredSpeedKmH = 0;
   if (previousSample) {
     const dtMs = timestamp - previousSample.timestamp;
@@ -263,7 +326,7 @@ TaskManager.defineTask(GHOST_LOCATION_TASK, async ({ data, error }) => {
     if (
       dtMs >= 4000 && dtMs <= 120000 &&
       Number.isFinite(previousSample.latitude) && Number.isFinite(previousSample.longitude) &&
-      (previousAccuracy == null || (Number.isFinite(previousAccuracy) && previousAccuracy <= GHOST_MAX_ACCURACY_METERS))
+      (previousAccuracy == null || (Number.isFinite(previousAccuracy) && previousAccuracy <= GHOST_AUTO_MAX_ACCURACY_METERS))
     ) {
       const distKm = calculateDistanceKm(previousSample.latitude, previousSample.longitude, latitude, longitude);
       const distMeters = distKm * 1000;
@@ -279,6 +342,17 @@ TaskManager.defineTask(GHOST_LOCATION_TASK, async ({ data, error }) => {
   const activeShiftId = await getGhostActiveShiftId().catch(() => null);
 
   if (!activeShiftId) {
+    // Mantém somente minutos recentes de GPS antes da notificação, inclusive
+    // posições de repouso próximas à partida, no SQLite do próprio aparelho.
+    // Nunca cria uma origem artificial a 200m da posição detectada.
+    let previousBuffer: TrackedRoutePoint[] = [];
+    try {
+      const candidate = JSON.parse(settings['ghost_pretrip_buffer'] || '[]');
+      if (Array.isArray(candidate)) previousBuffer = candidate;
+    } catch { /* buffer antigo inválido */ }
+    const preTripBuffer = updatePreTripBuffer(previousBuffer, autoPoints, timestamp);
+    await saveSetting('ghost_pretrip_buffer', JSON.stringify(preTripBuffer));
+
     // Exige confirmação em dois lotes consecutivos para reduzir falsos
     // positivos causados por saltos isolados de GPS.
     const recentMovingBatches = Number(settings['ghost_moving_batches'] || 0);
@@ -288,17 +362,14 @@ TaskManager.defineTask(GHOST_LOCATION_TASK, async ({ data, error }) => {
     if (movingBatches >= GHOST_REQUIRED_MOVING_BATCHES) {
       const effectiveSpeedKmH = speedKmH;
       try {
-        const initialPoints: LocationPoint[] = [
-          {
-            latitude,
-            longitude,
-            timestamp,
-            speed: effectiveSpeedKmH,
-          },
-        ];
+        const recovered = recoverPreTripStart(preTripBuffer, timestamp);
+        const initialPoints: TrackedRoutePoint[] = recovered.points;
+        if (initialPoints.length === 0) return;
 
-        // Insere registro pendente sem vínculo de veículo
-        const newShiftId = await insertShift(new Date().toISOString(), 0, undefined, {
+        // A hora inicial vem do primeiro fix real, não do instante em que
+        // o algoritmo atingiu duas confirmações de movimento.
+        const startTime = new Date(initialPoints[0].timestamp).toISOString();
+        const newShiftId = await insertShift(startTime, 0, undefined, {
           status: 'pending',
           routePolyline: JSON.stringify(initialPoints),
           carFunction: 'passeio',
@@ -306,6 +377,13 @@ TaskManager.defineTask(GHOST_LOCATION_TASK, async ({ data, error }) => {
 
         await setGhostActiveShiftId(newShiftId);
         await saveSetting('ghost_moving_batches', '0');
+        await saveSetting('ghost_pretrip_buffer', '[]');
+        await saveSetting('ghost_gps_origin_last', JSON.stringify({
+          shiftId: newShiftId,
+          anchorSource: recovered.source,
+          preDetectionPoints: initialPoints.length,
+          leadTimeSeconds: Math.round(recovered.leadTimeSeconds),
+        }));
 
         // Dispara notificação com as ações [Registrar] / [Descartar]
         await Notifications.scheduleNotificationAsync({
@@ -339,41 +417,30 @@ TaskManager.defineTask(GHOST_LOCATION_TASK, async ({ data, error }) => {
         return;
       }
 
-      let points: LocationPoint[] = [];
-      if (shift.route_polyline) {
-        try {
-          points = JSON.parse(shift.route_polyline);
-        } catch {
-          points = [];
+      // Processa o lote COMPLETO; antes, apenas a última localização era salva.
+      // Mesclagem transacional impede perda de coordenadas entre callbacks.
+      const points = await mergeShiftRoutePoints(activeShiftId, autoPoints);
+      const coverage = analyzeRouteCoverage(points);
+      let previouslyReportedGaps = 0;
+      try {
+        const priorDiagnostic = JSON.parse(settings['ghost_gps_last_anomaly'] || '{}');
+        if (priorDiagnostic.shiftId === activeShiftId) {
+          previouslyReportedGaps = Number(priorDiagnostic.gapCount || 0);
         }
+      } catch { /* histórico de diagnóstico ausente ou inválido */ }
+      if (lowAccuracyCount > 0 || invalidFixCount > 0 ||
+          autoPoints.length < batchPoints.length || coverage.gapCount > previouslyReportedGaps) {
+        // Último diagnóstico agregado, limitado a uma chave sobrescrita;
+        // não guarda posições pessoais nem aumenta indefinidamente o SQLite.
+        await saveSetting('ghost_gps_last_anomaly', JSON.stringify({
+          shiftId: activeShiftId, at: Date.now(), received: locations.length,
+          accepted: autoPoints.length, invalidFixCount,
+          lowAccuracyCount: lowAccuracyCount + (batchPoints.length - autoPoints.length),
+          gapCount: coverage.gapCount,
+          longestGapSeconds: Math.round(coverage.longestGapSeconds),
+        })).catch(() => {});
       }
-
-      const newPoint: LocationPoint = {
-        latitude,
-        longitude,
-        timestamp,
-        speed: speedKmH,
-      };
-
-      let addedDistance = 0;
-      const lastPoint = points[points.length - 1];
-      if (lastPoint) {
-        addedDistance = calculateDistanceKm(
-          lastPoint.latitude,
-          lastPoint.longitude,
-          latitude,
-          longitude
-        );
-      }
-
-      // Adiciona ponto se for o primeiro ou houver deslocamento real (> 15 metros)
-      if (!lastPoint || addedDistance >= 0.015) {
-        points.push(newPoint);
-        if (points.length >= 600) {
-          points = downsampleCoordinates(points, 300);
-        }
-        await updateShiftRoute(activeShiftId, JSON.stringify(points));
-      }
+      logger.info({ context: 'GHOST_LOCATION_TASK.accumulate', message: `GPS automático: lote=${autoPoints.length}, rota=${points.length}, shift #${activeShiftId}, lacunas=${coverage.gapCount}, baixa precisão=${lowAccuracyCount}.` });
 
       // Inatividade: verifica se o último movimento significativo ocorreu há mais de 5 minutos
       const lastMovingPoint = [...points].reverse().find((p) => (p.speed ?? 0) >= 3.0);
@@ -413,6 +480,53 @@ TaskManager.defineTask(GHOST_LOCATION_TASK, async ({ data, error }) => {
 // =============================================================================
 // SERVIÇOS DE CONTROLE DO RASTREAMENTO FANTASMA
 // =============================================================================
+
+/**
+ * Usa a tarefa nativa já existente com configurações mais precisas para a
+ * viagem MANUAL (tela apagada, app minimizado), sem criar outra tarefa concorrente.
+ * Deve ser acionada pelo usuário com o aplicativo em primeiro plano.
+ */
+export async function startManualBackgroundTrackingService(shiftId: number): Promise<void> {
+  if (Platform.OS === 'web') return;
+  if (!TaskManager.isTaskDefined(GHOST_LOCATION_TASK)) {
+    throw new Error('Tarefa de GPS em segundo plano não registrada.');
+  }
+  const priorManualId = await getManualActiveShiftId();
+  const running = await Location.hasStartedLocationUpdatesAsync(GHOST_LOCATION_TASK).catch(() => false);
+  if (priorManualId === shiftId && running) return;
+  await setManualActiveShiftId(shiftId);
+  try {
+    if (running) await Location.stopLocationUpdatesAsync(GHOST_LOCATION_TASK);
+    await Location.startLocationUpdatesAsync(GHOST_LOCATION_TASK, {
+      accuracy: Location.Accuracy.High,
+      timeInterval: 4000,
+      distanceInterval: 8,
+      deferredUpdatesInterval: 4000,
+      foregroundService: {
+        notificationTitle: 'Gestor Motorista - Deslocamento manual',
+        notificationBody: 'Gravando seu percurso, inclusive com a tela apagada.',
+        notificationColor: '#4CD137',
+        killServiceOnDestroy: false,
+      },
+      pausesUpdatesAutomatically: false,
+    });
+    logger.info({ context: 'manualTracking', message: `GPS em segundo plano ativado para #${shiftId}` });
+  } catch (error) {
+    await setManualActiveShiftId(null);
+    await syncGhostTrackingState().catch(() => {});
+    throw error;
+  }
+}
+
+/** Encerra a captura nativa; o app deve consolidar os pontos do SQLite em seguida. */
+export async function stopManualBackgroundTrackingService(): Promise<void> {
+  if (Platform.OS === 'web') return;
+  const activeId = await getManualActiveShiftId();
+  if (!activeId) return;
+  const running = await Location.hasStartedLocationUpdatesAsync(GHOST_LOCATION_TASK).catch(() => false);
+  if (running) await Location.stopLocationUpdatesAsync(GHOST_LOCATION_TASK);
+  await setManualActiveShiftId(null);
+}
 
 export async function startGhostTrackingService(): Promise<void> {
   if (Platform.OS === 'web') return;
@@ -454,12 +568,15 @@ export async function startGhostTrackingService(): Promise<void> {
   // 4. Garante canais de notificação no Android 8+
   await setupNotificationCategories();
 
-  // 5. Inicia as atualizações de localização em segundo plano com parâmetros Android 11+
+  // 5. Piloto v6.1: precisão alta desde o MONITORAMENTO para evitar
+  // reconfigurar o serviço nativo em um callback headless (Android restringe
+  // startForegroundService quando o app está em segundo plano).
+  // Consome mais bateria; medir em campo antes de criar o modo adaptativo.
   await Location.startLocationUpdatesAsync(GHOST_LOCATION_TASK, {
-    accuracy: Location.Accuracy.Balanced,
-    timeInterval: 10000,
-    distanceInterval: 15,
-    deferredUpdatesInterval: 10000,
+    accuracy: Location.Accuracy.BestForNavigation,
+    timeInterval: 2000,
+    distanceInterval: 3,
+    deferredUpdatesInterval: 0,
     foregroundService: {
       notificationTitle: 'Gestor Motorista - Rastreamento Fantasma',
       notificationBody: 'Monitorando deslocamentos em segundo plano.',
@@ -483,9 +600,12 @@ export async function stopGhostTrackingService(): Promise<void> {
     await Location.stopLocationUpdatesAsync(GHOST_LOCATION_TASK).catch(() => {});
     logger.info({ context: 'stopGhostTrackingService', message: 'Serviço de rastreamento fantasma interrompido.' });
   }
+  await saveSetting('ghost_pretrip_buffer', '[]').catch(() => {});
 }
 
 export async function syncGhostTrackingState(): Promise<void> {
+  // A mesma tarefa já está capturando a viagem manual com precisão alta.
+  if (await getManualActiveShiftId().catch(() => null)) return;
   const autoEnabled = await getTrackingAutoEnabled().catch(() => false);
   if (autoEnabled) {
     await startGhostTrackingService();

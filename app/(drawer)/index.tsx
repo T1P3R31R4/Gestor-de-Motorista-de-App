@@ -7,6 +7,7 @@ import {
   completePasseioShift,
   getMaintenanceReminders,
   getOpenShift,
+  getGhostActiveShiftId,
   getShiftById,
   insertShift,
   MaintenanceReminder,
@@ -16,6 +17,7 @@ import { calculateDistanceKm, locationTrackingService, LocationPoint } from '@/u
 import { logger } from '@/utils/logger';
 import { computeMaintenanceForecast } from '@/utils/maintenanceForecast';
 import { requestCascadingTrackingPermissions } from '@/utils/trackingPermissions';
+import { startManualBackgroundTrackingService, stopManualBackgroundTrackingService, syncGhostTrackingState } from '@/utils/backgroundTracking';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useRef, useState } from 'react';
@@ -80,7 +82,9 @@ function DashboardPasseio() {
                   if (Array.isArray(parsed)) existingPoints = parsed;
                 } catch {}
               }
-              void startTracking(openShift.id, openShift.start_km, existingPoints).catch(() => {});
+              void startTracking(openShift.id, openShift.start_km, existingPoints)
+                .then(() => startManualBackgroundTrackingService(openShift.id))
+                .catch((err) => logger.warn({ context: 'DashboardPasseio.resume', message: 'Não foi possível retomar segundo plano', error: err }));
             }
           } else if (!locationTrackingService.getState().isTracking) {
             setActiveShiftPasseioId(null);
@@ -125,13 +129,22 @@ function DashboardPasseio() {
     }
 
     try {
-      // 1. Cascata de permissões (Android 11+)
+      const existingAutomaticTrip = await getGhostActiveShiftId();
+      if (existingAutomaticTrip) {
+        Alert.alert(
+          'Deslocamento automático ativo',
+          'Já há uma viagem automática em andamento. Finalize-a antes de iniciar um deslocamento manual para evitar duplicação.'
+        );
+        return;
+      }
+      // Para percursos com tela bloqueada, não basta a permissão foreground.
       const perms = await requestCascadingTrackingPermissions({
-        requireBackground: false,
+        requireBackground: true,
         showRationaleAlert: true,
       });
-
-      if (!perms.foregroundGranted) {
+      if (!perms.foregroundGranted || !perms.backgroundGranted) {
+        Alert.alert('Localização em segundo plano necessária',
+          'Autorize a localização "Permitir o tempo todo" para registrar a rota com a tela apagada.');
         return;
       }
 
@@ -141,9 +154,18 @@ function DashboardPasseio() {
       });
       setActiveShiftPasseioId(shiftId);
       setStartModalVisible(false);
+      // Mantém atualização na tela e persiste batches pelo serviço Android.
       await startTracking(shiftId, kmNum);
+      try {
+        await startManualBackgroundTrackingService(shiftId);
+      } catch (backgroundError) {
+        logger.error({ context: 'DashboardPasseio.start', message: 'GPS nativo não iniciou', error: backgroundError });
+        Alert.alert('Atenção',
+          'A viagem começou, mas o GPS em segundo plano não pôde ser ativado. Não bloqueie a tela até corrigirmos o problema.');
+        return;
+      }
       await atualizarDados();
-      Alert.alert('Deslocamento Iniciado! 📍', 'O GPS está gravando sua rota em primeiro plano.');
+      Alert.alert('Deslocamento iniciado!', 'Sua rota será gravada mesmo com a tela apagada.');
     } catch (error) {
       Alert.alert('Erro', error instanceof Error ? error.message : 'Falha ao iniciar deslocamento.');
     }
@@ -204,13 +226,16 @@ function DashboardPasseio() {
         }
       }
 
-      // 3. Para o serviço de rastreamento com segurança e aguarda salvar a rota final no SQLite
+      // 3. Encerra primeiro o serviço Android e depois consolida a rota
+      // mesclando as amostras persistidas com o histórico em primeiro plano.
+      await stopManualBackgroundTrackingService();
       const stopResult = await locationTrackingService.stopTracking();
-
-      if (stopResult && stopResult.points.length > 0 && pointsToUse.length === 0) {
-        pointsToUse = stopResult.points;
-        distToUse = stopResult.distanceKm;
-      }
+      pointsToUse = stopResult.points;
+      distToUse = stopResult.distanceKm;
+      // Volta a monitorar viagens automáticas, se o usuário habilitou o recurso.
+      void syncGhostTrackingState().catch((err) => logger.warn({
+        context: 'DashboardPasseio.stop', message: 'Não foi possível retomar monitoramento automático', error: err,
+      }));
 
       // Sanitiza lista final de coordenadas para o modal
       const sanitizedFinalCoords = sanitizeRouteCoordinates(pointsToUse);

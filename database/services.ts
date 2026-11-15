@@ -11,6 +11,7 @@ import {
   validateBackupOrThrow,
 } from '@/utils/backupValidation';
 import { lastKmForUnknownHistory } from '@/utils/maintenanceForecast';
+import { mergeTrackedRoutePoints, type TrackedRoutePoint } from '@/utils/trackingRoute';
 import * as SQLite from 'expo-sqlite';
 import { getDatabase } from './connection';
 
@@ -669,6 +670,39 @@ export async function updateShiftRoute(shiftId: number, routePolyline: string): 
   await db.runAsync('UPDATE shifts SET route_polyline = ? WHERE id = ?', [routePolyline, shiftId]);
 }
 
+/**
+ * Une posições GPS de callbacks foreground/background numa transação SQLite.
+ * Não substitui uma rota inteira por um lote possivelmente incompleto.
+ * Recusa gravar quando a viagem já foi finalizada ou descartada.
+ */
+export async function mergeShiftRoutePoints(
+  shiftId: number,
+  newPoints: TrackedRoutePoint[]
+): Promise<TrackedRoutePoint[]> {
+  const db = await getDb();
+  // A transação exclusiva do expo-sqlite retorna Promise<void>.
+  // Guardamos o resultado depois de concluir a gravação atômica.
+  let mergedResult: TrackedRoutePoint[] = [];
+  await db.withExclusiveTransactionAsync(async (txn) => {
+    const row = await txn.getFirstAsync<{
+      route_polyline: string | null;
+      end_time: string | null;
+      status: string | null;
+    }>('SELECT route_polyline, end_time, status FROM shifts WHERE id = ?', [shiftId]);
+    if (!row || row.end_time !== null || row.status === 'discarded' || row.status === 'completed') {
+      throw new Error(`Deslocamento #${shiftId} não está aberto para gravar rota.`);
+    }
+    let existing: unknown = [];
+    if (row.route_polyline) {
+      try { existing = JSON.parse(row.route_polyline); } catch { existing = []; }
+    }
+    const merged = mergeTrackedRoutePoints(existing, newPoints);
+    await txn.runAsync('UPDATE shifts SET route_polyline = ? WHERE id = ?', [JSON.stringify(merged), shiftId]);
+    mergedResult = merged;
+  });
+  return mergedResult;
+}
+
 export async function updateShiftStatus(
   shiftId: number,
   status: 'completed' | 'pending' | 'discarded',
@@ -789,6 +823,24 @@ export async function getGhostActiveShiftId(): Promise<number | null> {
   if (!row?.value) return null;
   const id = parseInt(row.value, 10);
   return Number.isFinite(id) && id > 0 ? id : null;
+}
+
+export async function getManualActiveShiftId(): Promise<number | null> {
+  const settings = await getAllSettings();
+  const id = Number(settings['manual_active_shift_id']);
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+export async function setManualActiveShiftId(shiftId: number | null): Promise<void> {
+  const db = await getDb();
+  if (shiftId === null) {
+    await db.runAsync("DELETE FROM settings WHERE key = 'manual_active_shift_id'");
+  } else {
+    await db.runAsync(
+      'INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)',
+      ['manual_active_shift_id', String(shiftId)]
+    );
+  }
 }
 
 export async function setGhostActiveShiftId(shiftId: number | null): Promise<void> {

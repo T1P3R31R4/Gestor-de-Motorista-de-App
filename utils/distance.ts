@@ -21,27 +21,84 @@ export function calculateDistanceKm(
 }
 
 /**
- * Reduz a densidade de pontos geográficos mantendo o início, o fim e o formato da rota.
- * Essencial para evitar Out-Of-Memory (OOM) no MapView e na serialização em aparelhos modestos.
+ * Simplificação por Ramer–Douglas–Peucker: preserva mudanças de direção e
+ * curvas, ao contrário de descartar pontos por índices fixos.
+ * maxPoints é limite de renderização/armazenamento, NÃO de captura GPS.
  */
 export function downsampleCoordinates<T extends { latitude: number; longitude: number }>(
   coords: T[],
   maxPoints = 500
 ): T[] {
-  if (!Array.isArray(coords) || coords.length <= maxPoints) {
-    return coords || [];
+  if (!Array.isArray(coords)) return [];
+  const cap = Math.max(2, Math.floor(maxPoints));
+  if (coords.length <= cap) return coords;
+
+  // Projetar em metros (boa aproximação para trajetos urbanos) para usar
+  // uma tolerância física igual em latitude e longitude.
+  const referenceLatitude = coords[0].latitude * Math.PI / 180;
+  const cosLat = Math.max(0.01, Math.cos(referenceLatitude));
+  const projected = coords.map((p) => ({
+    x: p.longitude * 111_320 * cosLat,
+    y: p.latitude * 111_320,
+  }));
+
+  function simplify(toleranceMeters: number): number[] {
+    const retained = new Uint8Array(coords.length);
+    retained[0] = 1;
+    retained[coords.length - 1] = 1;
+    const stack: [number, number][] = [[0, coords.length - 1]];
+    const toleranceSquared = toleranceMeters * toleranceMeters;
+
+    while (stack.length > 0) {
+      const [start, end] = stack.pop()!;
+      const a = projected[start];
+      const b = projected[end];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const segmentSquared = dx * dx + dy * dy;
+      let farthest = -1;
+      let largest = toleranceSquared;
+
+      for (let index = start + 1; index < end; index++) {
+        const p = projected[index];
+        const t = segmentSquared > 0
+          ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / segmentSquared))
+          : 0;
+        const px = a.x + t * dx;
+        const py = a.y + t * dy;
+        const squared = (p.x - px) ** 2 + (p.y - py) ** 2;
+        if (squared > largest) {
+          largest = squared;
+          farthest = index;
+        }
+      }
+      if (farthest >= 0) {
+        retained[farthest] = 1;
+        stack.push([start, farthest], [farthest, end]);
+      }
+    }
+
+    const indices: number[] = [];
+    for (let index = 0; index < retained.length; index++) {
+      if (retained[index]) indices.push(index);
+    }
+    return indices;
   }
 
-  const step = Math.ceil(coords.length / maxPoints);
-  const result: T[] = [coords[0]];
-
-  for (let i = step; i < coords.length - 1; i += step) {
-    result.push(coords[i]);
+  let high = 1; // metros
+  while (simplify(high).length > cap && high < 100_000) high *= 2;
+  let low = 0;
+  let best = simplify(high);
+  for (let iteration = 0; iteration < 12; iteration++) {
+    const mid = (low + high) / 2;
+    const indices = simplify(mid);
+    if (indices.length > cap) low = mid;
+    else {
+      high = mid;
+      best = indices;
+    }
   }
-
-  // Garante que o último ponto seja preservado
-  result.push(coords[coords.length - 1]);
-  return result;
+  return best.map((index) => coords[index]);
 }
 
 export interface RouteCoordinate {

@@ -1,7 +1,11 @@
 import VehicleSelector from '@/components/VehicleSelector';
 import { colors } from '@/constants/AppColors';
+import { RELEASE_LABEL } from '@/constants/releaseInfo';
 import { useData } from '@/contexts/DataContext';
 import { Ionicons } from '@expo/vector-icons';
+import Constants from 'expo-constants';
+import * as Updates from 'expo-updates';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   DrawerContentComponentProps,
   DrawerContentScrollView,
@@ -13,6 +17,11 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 function CustomDrawerContent(props: any) {
   const { veiculoAtivo } = useData();
+  const insets = useSafeAreaInsets();
+  const appVersion = Constants.expoConfig?.version ?? '1.0.0';
+  const channel = Updates.channel ?? 'desenvolvimento';
+  const activeUpdate = Updates.updateId?.slice(0, 8) ?? 'local';
+  const embedded = Updates.isEmbeddedLaunch;
   const isTrabalho = veiculoAtivo?.car_function === 'trabalho';
   const currentRouteName = props.state.routes[props.state.index]?.name;
   const isConfigRoute = Boolean(currentRouteName?.startsWith('config'));
@@ -99,8 +108,10 @@ function CustomDrawerContent(props: any) {
   ];
 
   return (
+    <View style={styles.drawerRoot}>
     <DrawerContentScrollView
       {...props}
+      style={styles.drawerScroll}
       contentContainerStyle={styles.drawerContainer}
     >
       {/* Drawer Branding Header */}
@@ -220,6 +231,14 @@ function CustomDrawerContent(props: any) {
         )}
       </View>
     </DrawerContentScrollView>
+    <View style={[styles.drawerFooter, { paddingBottom: Math.max(insets.bottom, 14) }]}>
+      <Text style={styles.releaseTitle}>Gestor Motorista • {RELEASE_LABEL}</Text>
+      <Text style={styles.releaseDetail}>v{appVersion} · {channel}</Text>
+      <Text style={styles.releaseDetail} selectable>
+        {embedded ? 'Build integrada' : 'OTA ativo'} · upd {activeUpdate}
+      </Text>
+    </View>
+    </View>
   );
 }
 
@@ -364,6 +383,30 @@ export default function DrawerLayout() {
 }
 
 const styles = StyleSheet.create({
+  drawerRoot: {
+    flex: 1,
+    backgroundColor: colors.background,
+  },
+  drawerScroll: {
+    flex: 1,
+  },
+  drawerFooter: {
+    borderTopWidth: 1,
+    borderTopColor: colors.borderLight,
+    paddingHorizontal: 22,
+    paddingTop: 12,
+    backgroundColor: colors.background,
+  },
+  releaseTitle: {
+    color: colors.textSecondary,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  releaseDetail: {
+    color: colors.mutedLight,
+    fontSize: 11,
+    marginTop: 3,
+  },
   drawerContainer: {
     paddingTop: 12,
     paddingBottom: 24,
