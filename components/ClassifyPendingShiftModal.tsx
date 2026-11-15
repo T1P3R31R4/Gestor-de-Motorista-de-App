@@ -8,7 +8,8 @@ import {
   type ShiftRow,
   type VehicleRow,
 } from '@/database/services';
-import { analyzeRouteCoverage, measuredRouteDistanceKm } from '@/utils/trackingRoute';
+import { analyzeRouteCoverage } from '@/utils/trackingRoute';
+import { gpsDistanceKm } from '@/utils/gpsTrackEngine';
 import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import { logger } from '@/utils/logger';
@@ -109,7 +110,7 @@ export default function ClassifyPendingShiftModal({
         const coords = JSON.parse(shift.route_polyline);
         if (Array.isArray(coords)) {
           // Não computar distância fictícia entre fixes separados por falha GPS.
-          distKm = measuredRouteDistanceKm(coords, true);
+          distKm = gpsDistanceKm(coords, true);
         }
       } catch {
         distKm = 0;
@@ -137,7 +138,7 @@ export default function ClassifyPendingShiftModal({
       const parsed = JSON.parse(currentShift.route_polyline);
       if (!Array.isArray(parsed)) return { routeCoords: [], distanceCalculatedKm: 0 };
 
-      const d = measuredRouteDistanceKm(parsed, true);
+      const d = gpsDistanceKm(parsed, true);
       // A simplificação agora ocorre POR SEGMENTO no modal de mapa.
       return { routeCoords: parsed, distanceCalculatedKm: d };
     } catch {
@@ -175,7 +176,7 @@ export default function ClassifyPendingShiftModal({
                 if (parsed?.shiftId === currentShift.id) originDiagnostic = parsed;
               } catch { /* sem metadados de origem */ }
               const coverage = analyzeRouteCoverage(routeCoords);
-              const rawDistanceKm = measuredRouteDistanceKm(routeCoords, false);
+              const rawDistanceKm = gpsDistanceKm(routeCoords, false);
               const legs = routeCoords.slice(1).map((point, idx) => {
                 const prev = routeCoords[idx];
                 const t0 = typeof prev.timestamp === 'number' ? prev.timestamp : NaN;

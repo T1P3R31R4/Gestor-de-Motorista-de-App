@@ -11,7 +11,8 @@ import {
   validateBackupOrThrow,
 } from '@/utils/backupValidation';
 import { lastKmForUnknownHistory } from '@/utils/maintenanceForecast';
-import { mergeTrackedRoutePoints, type TrackedRoutePoint } from '@/utils/trackingRoute';
+import { type TrackedRoutePoint } from '@/utils/trackingRoute';
+import { mergeGpsRoute } from '@/utils/gpsTrackEngine';
 import { lifecycleForStatusChange, type CaptureMode, type SessionKind, type LifecycleState } from '@/utils/trackingSession';
 import * as SQLite from 'expo-sqlite';
 import { getDatabase } from './connection';
@@ -711,7 +712,7 @@ export async function mergeShiftRoutePoints(
     if (row.route_polyline) {
       try { existing = JSON.parse(row.route_polyline); } catch { existing = []; }
     }
-    const merged = mergeTrackedRoutePoints(existing, newPoints);
+    const merged = mergeGpsRoute(existing, newPoints).points;
     await txn.runAsync('UPDATE shifts SET route_polyline = ? WHERE id = ?', [JSON.stringify(merged), shiftId]);
     mergedResult = merged;
   });

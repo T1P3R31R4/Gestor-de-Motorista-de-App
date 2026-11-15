@@ -21,7 +21,8 @@ import { calculateDistanceKm } from '@/utils/distance';
 import { locationTrackingService, type LocationPoint } from '@/utils/locationTracking';
 import { requestCascadingTrackingPermissions } from '@/utils/trackingPermissions';
 import { logger } from '@/utils/logger';
-import { analyzeRouteCoverage, mergeTrackedRoutePoints, type TrackedRoutePoint } from '@/utils/trackingRoute';
+import { type TrackedRoutePoint } from '@/utils/trackingRoute';
+import { normalizeGpsBatch, summarizeGpsRoute } from '@/utils/gpsTrackEngine';
 import { recoverPreTripStart, updatePreTripBuffer } from '@/utils/preTripBuffer';
 import * as Location from 'expo-location';
 import * as Notifications from 'expo-notifications';
@@ -214,29 +215,12 @@ TaskManager.defineTask(GHOST_LOCATION_TASK, async ({ data, error }) => {
     return;
   }
 
-  // Apenas contadores são persistidos para diagnóstico: nunca lat/lon nos logs.
-  const invalidFixCount = locations.filter((l) =>
-    !Number.isFinite(l.coords.latitude) || !Number.isFinite(l.coords.longitude) ||
-    Math.abs(l.coords.latitude) > 90 || Math.abs(l.coords.longitude) > 180
-  ).length;
-  const lowAccuracyCount = locations.filter((l) =>
-    l.coords.accuracy != null &&
-    (!Number.isFinite(l.coords.accuracy) || l.coords.accuracy > GHOST_MAX_ACCURACY_METERS)
-  ).length;
-
-  const batchPoints: TrackedRoutePoint[] = locations
-    .filter((l) => Number.isFinite(l.coords.latitude) && Number.isFinite(l.coords.longitude) &&
-      Math.abs(l.coords.latitude) <= 90 && Math.abs(l.coords.longitude) <= 180 &&
-      (l.coords.accuracy == null || (Number.isFinite(l.coords.accuracy) && l.coords.accuracy <= GHOST_MAX_ACCURACY_METERS)))
-    .map((l) => ({
-      latitude: l.coords.latitude,
-      longitude: l.coords.longitude,
-      timestamp: l.timestamp || Date.now(),
-      speed: l.coords.speed != null && l.coords.speed >= 0 ? l.coords.speed * 3.6 : null,
-      accuracy: l.coords.accuracy != null && Number.isFinite(l.coords.accuracy)
-        ? l.coords.accuracy : null,
-    }))
-    .sort((a, b) => a.timestamp - b.timestamp);
+  // Única normalização nativa para os dois modos. Não modifica gatilhos,
+  // intervalos GPS ou regras de finalização nesta etapa.
+  const normalized = normalizeGpsBatch(locations, GHOST_MAX_ACCURACY_METERS);
+  const invalidFixCount = normalized.invalidCount;
+  const lowAccuracyCount = normalized.lowAccuracyCount;
+  const batchPoints = normalized.points;
   if (!batchPoints.length) {
     const shiftId = await getGhostActiveShiftId().catch(() => null);
     if (shiftId) {
@@ -433,7 +417,7 @@ TaskManager.defineTask(GHOST_LOCATION_TASK, async ({ data, error }) => {
       // Processa o lote COMPLETO; antes, apenas a última localização era salva.
       // Mesclagem transacional impede perda de coordenadas entre callbacks.
       const points = await mergeShiftRoutePoints(activeShiftId, autoPoints);
-      const coverage = analyzeRouteCoverage(points);
+      const coverage = summarizeGpsRoute(points).coverage;
       let previouslyReportedGaps = 0;
       try {
         const priorDiagnostic = JSON.parse(settings['ghost_gps_last_anomaly'] || '{}');

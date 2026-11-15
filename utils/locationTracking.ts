@@ -1,5 +1,5 @@
 import { mergeShiftRoutePoints } from '@/database/services';
-import { measuredRouteDistanceKm } from '@/utils/trackingRoute';
+import { gpsDistanceKm, normalizeGpsBatch } from '@/utils/gpsTrackEngine';
 import { calculateDistanceKm, downsampleCoordinates } from '@/utils/distance';
 import { logger } from '@/utils/logger';
 import { requestCascadingTrackingPermissions } from '@/utils/trackingPermissions';
@@ -130,15 +130,7 @@ class LocationTrackingService {
     // Sanitiza e reduz pontos iniciais se houver muitos
     const sanitizedInitialPoints = downsampleCoordinates(initialPoints || [], 1200);
 
-    let initialDistance = 0;
-    for (let i = 1; i < sanitizedInitialPoints.length; i++) {
-      initialDistance += calculateDistanceKm(
-        sanitizedInitialPoints[i - 1].latitude,
-        sanitizedInitialPoints[i - 1].longitude,
-        sanitizedInitialPoints[i].latitude,
-        sanitizedInitialPoints[i].longitude
-      );
-    }
+    const initialDistance = gpsDistanceKm(sanitizedInitialPoints, false);
 
     const now = Date.now();
     this.state = {
@@ -179,13 +171,12 @@ class LocationTrackingService {
   private handleLocationUpdate(location: Location.LocationObject) {
     if (!this.state.isTracking || this.isStopping) return;
 
-    const { latitude, longitude, speed, accuracy } = location.coords;
-    if (!Number.isFinite(latitude) || !Number.isFinite(longitude) ||
-      latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180 ||
-      (accuracy != null && (!Number.isFinite(accuracy) || accuracy > 80))) return;
-
-    const timestamp = location.timestamp || Date.now();
-    const speedKmH = speed !== null && speed >= 0 ? speed * 3.6 : 0;
+    // Mesma interpretação de latitude/longitude, accuracy, velocidade e
+    // timestamps usada pelo serviço de localização em segundo plano.
+    const normalized = normalizeGpsBatch([location], 80).points[0];
+    if (!normalized) return;
+    const { latitude, longitude, timestamp } = normalized;
+    const speedKmH = normalized.speed ?? 0;
     const newPoint: LocationPoint = {
       latitude, longitude, timestamp,
       speed: Math.round(speedKmH * 10) / 10,
@@ -342,7 +333,7 @@ class LocationTrackingService {
       await this.pendingRouteWrite;
       if (shiftId) {
         safePoints = await mergeShiftRoutePoints(shiftId, safePoints);
-        finalDistanceKm = measuredRouteDistanceKm(safePoints);
+        finalDistanceKm = gpsDistanceKm(safePoints, false);
         logger.info({
           context: 'LocationTracking.stopTracking',
           message: `Rota consolidada: ${safePoints.length} pontos, ${finalDistanceKm.toFixed(2)} km, shift #${shiftId}.`,
