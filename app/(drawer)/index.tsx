@@ -2,6 +2,7 @@ import DashboardCard from '@/components/DashboardCard';
 import PendingShiftsAlert from '@/components/PendingShiftsAlert';
 import RouteSummaryModal, { RouteCoordinate, sanitizeRouteCoordinates } from '@/components/RouteSummaryModal';
 import { colors } from '@/constants/AppColors';
+import { canResumeManually } from '@/utils/trackingSession';
 import { useData } from '@/contexts/DataContext';
 import {
   completePasseioShift,
@@ -70,9 +71,10 @@ function DashboardPasseio() {
 
       // Só verifica retomada se o modal de finalização NÃO estiver aberto
       if (veiculoAtivo?.id && !summaryModalVisible && !isFinalizingRef.current) {
-        getOpenShift(veiculoAtivo.id).then((openShift) => {
+        getOpenShift(veiculoAtivo.id, 'trip').then((openShift) => {
           if (isFinalizingRef.current) return;
-          if (openShift && (openShift.car_function === 'passeio' || !openShift.car_function)) {
+          if (openShift && canResumeManually(openShift, 'trip') &&
+              (openShift.car_function === 'passeio' || !openShift.car_function)) {
             setActiveShiftPasseioId(openShift.id);
             if (!locationTrackingService.getState().isTracking) {
               let existingPoints: LocationPoint[] = [];
@@ -151,6 +153,8 @@ function DashboardPasseio() {
       const shiftId = await insertShift(new Date().toISOString(), kmNum, veiculoAtivo?.id, {
         status: 'pending',
         carFunction: 'passeio',
+        captureMode: 'manual',
+        sessionKind: 'trip',
       });
       setActiveShiftPasseioId(shiftId);
       setStartModalVisible(false);
@@ -733,8 +737,8 @@ function DashboardTrabalho() {
 
       // Se há um turno aberto e o GPS não estava ativo, retoma o rastreamento
       if (turnoAbertoId && !locationTrackingService.getState().isTracking) {
-        getOpenShift(veiculoAtivo?.id).then((openShift) => {
-          if (openShift && openShift.id === turnoAbertoId) {
+        getOpenShift(veiculoAtivo?.id, 'work_shift').then((openShift) => {
+          if (openShift && openShift.id === turnoAbertoId && canResumeManually(openShift, 'work_shift')) {
             let existingPoints: LocationPoint[] = [];
             if (openShift.route_polyline) {
               try {

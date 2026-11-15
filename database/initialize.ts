@@ -19,6 +19,43 @@ async function ensureColumnExists(
   await db.execAsync(alterSql);
 }
 
+// Evita que o layout e a tarefa GPS headless executem a mesma migração
+// simultaneamente. Se falhar, uma próxima chamada poderá tentar de novo.
+let initializationPromise: Promise<void> | null = null;
+export function ensureDatabaseInitialized(): Promise<void> {
+  if (!initializationPromise) {
+    initializationPromise = initializeDatabase().catch((error) => {
+      initializationPromise = null;
+      throw error;
+    });
+  }
+  return initializationPromise;
+}
+
+/**
+ * Caminho rápido para tarefas headless: não executa todas as migrações a cada
+ * lote de GPS. Em instalação nova/upgrade, aguarda a inicialização V8 uma vez.
+ */
+let trackingSchemaReady = false;
+export async function ensureTrackingSchemaReady(): Promise<void> {
+  if (trackingSchemaReady) return;
+  const db = await getDatabase();
+  try {
+    const row = await db.getFirstAsync<{ version: number }>('SELECT version FROM db_version WHERE id = 1');
+    if ((row?.version ?? 0) >= 8) {
+      // Garante que um db_version restaurado ou inconsistente não esconda
+      // colunas faltantes após uma importação/interrupção.
+      await db.getFirstAsync('SELECT capture_mode, session_kind, lifecycle_state FROM shifts LIMIT 1');
+      trackingSchemaReady = true;
+      return;
+    }
+  } catch {
+    // Banco novo ou com schema anterior. Executa o bootstrap normal.
+  }
+  await ensureDatabaseInitialized();
+  trackingSchemaReady = true;
+}
+
 export async function initializeDatabase() {
   const db = await getDatabase();
 
@@ -64,7 +101,10 @@ export async function initializeDatabase() {
       vehicle_id INTEGER,
       status TEXT DEFAULT 'completed',
       route_polyline TEXT,
-      car_function TEXT
+      car_function TEXT,
+      capture_mode TEXT NOT NULL DEFAULT 'legacy',
+      session_kind TEXT NOT NULL DEFAULT 'trip',
+      lifecycle_state TEXT
     );
 
     CREATE TABLE IF NOT EXISTS rides (
@@ -274,6 +314,10 @@ export async function initializeDatabase() {
   await migrateToV7(db, currentVersion);
   currentVersion = Math.max(currentVersion, 7);
 
+  // V8: distingue de forma persistente a origem da captura e o ciclo de vida.
+  await migrateToV8(db, currentVersion);
+  currentVersion = Math.max(currentVersion, 8);
+
   logger.info({ context: 'Database.initialize', message: 'Banco de dados pronto e verificado.' });
 }
 
@@ -398,4 +442,63 @@ async function migrateToV7(db: SQLite.SQLiteDatabase, currentVersion: number) {
 
   await db.runAsync("UPDATE shifts SET status = 'completed' WHERE status IS NULL;");
   await db.runAsync('UPDATE db_version SET version = 7 WHERE id = 1');
+}
+
+/**
+ * Migração conservadora. Não tenta adivinhar o modo de viagens históricas:
+ * apenas IDs ativos explicitamente registrados em settings são identificados.
+ * Históricos sem procedência comprovada permanecem `legacy`.
+ * A execução é idempotente, inclusive se um ALTER TABLE foi concluído antes
+ * de uma interrupção do processo.
+ */
+async function migrateToV8(db: SQLite.SQLiteDatabase, currentVersion: number) {
+  await ensureColumnExists(db, 'shifts', 'capture_mode',
+    "ALTER TABLE shifts ADD COLUMN capture_mode TEXT NOT NULL DEFAULT 'legacy';");
+  await ensureColumnExists(db, 'shifts', 'session_kind',
+    "ALTER TABLE shifts ADD COLUMN session_kind TEXT NOT NULL DEFAULT 'trip';");
+  await ensureColumnExists(db, 'shifts', 'lifecycle_state',
+    'ALTER TABLE shifts ADD COLUMN lifecycle_state TEXT;');
+
+  if (currentVersion >= 8) return;
+
+  logger.info({ context: 'Database.initialize', message: 'Aplicando migração v8 (identidade e estados das viagens).' });
+  await db.withExclusiveTransactionAsync(async (txn) => {
+    // Somente a viagem apontada explicitamente pela chave de rastreamento
+    // automático recebe a identidade `automatic` durante a migração.
+    await txn.runAsync(`
+      UPDATE shifts SET capture_mode = 'automatic', session_kind = 'trip'
+      WHERE end_time IS NULL AND status = 'pending'
+        AND id = (SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'ghost_active_shift_id')
+    `);
+    await txn.runAsync(`
+      UPDATE shifts SET capture_mode = 'manual', session_kind = 'trip'
+      WHERE end_time IS NULL AND status = 'pending'
+        AND capture_mode = 'legacy'
+        AND id = (SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'manual_active_shift_id')
+    `);
+    // Na v7, turnos de trabalho manuais eram abertos como completed
+    // sem end_time. Não confundir com viagem automática de passeio.
+    await txn.runAsync(`
+      UPDATE shifts SET capture_mode = 'manual', session_kind = 'work_shift'
+      WHERE end_time IS NULL AND (status IS NULL OR status = 'completed')
+        AND capture_mode = 'legacy'
+    `);
+    await txn.runAsync(`
+      UPDATE shifts SET lifecycle_state = CASE
+        WHEN status = 'discarded' THEN 'discarded'
+        WHEN end_time IS NULL THEN 'recording'
+        WHEN status = 'pending' THEN 'pending_review'
+        ELSE 'completed'
+      END
+      WHERE lifecycle_state IS NULL
+    `);
+    await txn.runAsync('UPDATE db_version SET version = 8 WHERE id = 1');
+  });
+}
+
+/** Importações de backup V4-V6 restauram linhas sem os metadados V8. */
+export async function reconcileTrackingSessionsAfterBackupRestore(): Promise<void> {
+  const db = await getDatabase();
+  await migrateToV7(db, 6);
+  await migrateToV8(db, 7);
 }

@@ -11,7 +11,7 @@ import 'react-native-reanimated';
 
 import { colors } from '@/constants/AppColors';
 import { DataProvider } from '@/contexts/DataContext';
-import { initializeDatabase } from '@/database/initialize';
+import { ensureDatabaseInitialized } from '@/database/initialize';
 import { getOnboardingStatus } from '@/database/services';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { logger } from '@/utils/logger';
@@ -52,7 +52,7 @@ export default function RootLayout() {
   useEffect(() => {
     async function prepare() {
       try {
-        await initializeDatabase();
+        await ensureDatabaseInitialized();
         logger.info({ context: 'RootLayout.prepare', message: 'Banco inicializado no layout.' });
         setDbReady(true);
       } catch (e) {

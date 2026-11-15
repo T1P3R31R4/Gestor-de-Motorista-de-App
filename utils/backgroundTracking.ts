@@ -27,6 +27,7 @@ import * as Location from 'expo-location';
 import * as Notifications from 'expo-notifications';
 import * as TaskManager from 'expo-task-manager';
 import { Platform } from 'react-native';
+import { ensureTrackingSchemaReady } from '@/database/initialize';
 
 export const GHOST_LOCATION_TASK = 'GHOST_LOCATION_TASK';
 
@@ -204,6 +205,15 @@ TaskManager.defineTask(GHOST_LOCATION_TASK, async ({ data, error }) => {
   const { locations } = data as { locations?: Location.LocationObject[] };
   if (!locations?.length) return;
 
+  // Em execução headless, o layout React não necessariamente inicializa o DB.
+  // O upgrade para v8 deve ocorrer antes de consultar os novos estados.
+  try {
+    await ensureTrackingSchemaReady();
+  } catch (dbError) {
+    logger.error({ context: 'GHOST_LOCATION_TASK.init', message: 'Falha ao preparar banco para rastreamento', error: dbError });
+    return;
+  }
+
   // Apenas contadores são persistidos para diagnóstico: nunca lat/lon nos logs.
   const invalidFixCount = locations.filter((l) =>
     !Number.isFinite(l.coords.latitude) || !Number.isFinite(l.coords.longitude) ||
@@ -244,7 +254,8 @@ TaskManager.defineTask(GHOST_LOCATION_TASK, async ({ data, error }) => {
   if (manualShiftId) {
     try {
       const shift = await getShiftById(manualShiftId);
-      if (shift && shift.end_time === null && shift.status === 'pending') {
+      if (shift && shift.end_time === null && shift.status === 'pending' &&
+          shift.capture_mode === 'manual' && shift.lifecycle_state === 'recording') {
         const saved = await mergeShiftRoutePoints(manualShiftId, batchPoints);
         logger.info({ context: 'GHOST_LOCATION_TASK.manual', message: `GPS manual: lote=${batchPoints.length} pontos, rota=${saved.length} pontos, shift #${manualShiftId}.` });
       }
@@ -373,6 +384,8 @@ TaskManager.defineTask(GHOST_LOCATION_TASK, async ({ data, error }) => {
           status: 'pending',
           routePolyline: JSON.stringify(initialPoints),
           carFunction: 'passeio',
+          captureMode: 'automatic',
+          sessionKind: 'trip',
         });
 
         await setGhostActiveShiftId(newShiftId);
@@ -412,7 +425,7 @@ TaskManager.defineTask(GHOST_LOCATION_TASK, async ({ data, error }) => {
     // Deslocamento fantasma já ativo: acumula rota e checa inatividade
     try {
       const shift = await getShiftById(activeShiftId);
-      if (!shift || shift.status !== 'pending') {
+      if (!shift || shift.capture_mode !== 'automatic' || shift.lifecycle_state !== 'recording') {
         await setGhostActiveShiftId(null);
         return;
       }

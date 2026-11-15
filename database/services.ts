@@ -12,6 +12,7 @@ import {
 } from '@/utils/backupValidation';
 import { lastKmForUnknownHistory } from '@/utils/maintenanceForecast';
 import { mergeTrackedRoutePoints, type TrackedRoutePoint } from '@/utils/trackingRoute';
+import { lifecycleForStatusChange, type CaptureMode, type SessionKind, type LifecycleState } from '@/utils/trackingSession';
 import * as SQLite from 'expo-sqlite';
 import { getDatabase } from './connection';
 
@@ -151,6 +152,10 @@ export interface ShiftRow {
   total_breaks: number;
   veiculo_id: number | null;
   status: 'completed' | 'pending' | 'discarded';
+  /** Origem imutável da gravação; legacy = registro anterior à migração v8. */
+  capture_mode: CaptureMode;
+  session_kind: SessionKind;
+  lifecycle_state: LifecycleState;
   route_polyline: string | null;
   car_function: string | null;
 }
@@ -633,6 +638,8 @@ export async function insertShift(
     status?: 'completed' | 'pending' | 'discarded';
     routePolyline?: string;
     carFunction?: string;
+    captureMode?: Exclude<CaptureMode, 'legacy'>;
+    sessionKind?: SessionKind;
   }
 ): Promise<number> {
   const db = await getDb();
@@ -640,6 +647,10 @@ export async function insertShift(
   const status = options?.status ?? 'completed';
   const routePolyline = options?.routePolyline ?? null;
   const carFunction = options?.carFunction ?? null;
+  // Chamadas de início do turno profissional ainda não passam options.
+  const captureMode = options?.captureMode ?? 'manual';
+  const sessionKind = options?.sessionKind ?? (status === 'pending' ? 'trip' : 'work_shift');
+  const lifecycleState = 'recording';
 
   if (status !== 'pending' && vehicleId == null) {
     throw new Error('Nenhum veículo ativo. Cadastre um veículo antes de iniciar o turno.');
@@ -647,7 +658,7 @@ export async function insertShift(
 
   if (vehicleId != null) {
     const openShift = await db.getFirstAsync<{ id: number }>(
-      "SELECT id FROM shifts WHERE end_time IS NULL AND veiculo_id = ? AND (status IS NULL OR status = 'completed') ORDER BY id DESC LIMIT 1",
+      "SELECT id FROM shifts WHERE end_time IS NULL AND lifecycle_state = 'recording' AND veiculo_id = ? ORDER BY id DESC LIMIT 1",
       [vehicleId]
     );
     if (openShift?.id) {
@@ -656,8 +667,11 @@ export async function insertShift(
   }
 
   const result = await db.runAsync(
-    'INSERT INTO shifts (start_time, start_km, veiculo_id, vehicle_id, status, route_polyline, car_function) VALUES (?, ?, ?, ?, ?, ?, ?)',
-    [startTime, startKm, vehicleId, vehicleId, status, routePolyline, carFunction]
+    `INSERT INTO shifts (start_time, start_km, veiculo_id, vehicle_id, status, route_polyline,
+      car_function, capture_mode, session_kind, lifecycle_state)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [startTime, startKm, vehicleId, vehicleId, status, routePolyline, carFunction,
+      captureMode, sessionKind, lifecycleState]
   );
   if (vehicleId != null) {
     await bumpVehicleOdometer(vehicleId, startKm);
@@ -688,8 +702,9 @@ export async function mergeShiftRoutePoints(
       route_polyline: string | null;
       end_time: string | null;
       status: string | null;
-    }>('SELECT route_polyline, end_time, status FROM shifts WHERE id = ?', [shiftId]);
-    if (!row || row.end_time !== null || row.status === 'discarded' || row.status === 'completed') {
+      lifecycle_state: string | null;
+    }>('SELECT route_polyline, end_time, status, lifecycle_state FROM shifts WHERE id = ?', [shiftId]);
+    if (!row || row.end_time !== null || row.lifecycle_state !== 'recording' || row.status === 'discarded' || row.status === 'completed') {
       throw new Error(`Deslocamento #${shiftId} não está aberto para gravar rota.`);
     }
     let existing: unknown = [];
@@ -709,8 +724,11 @@ export async function updateShiftStatus(
   additional?: { endKm?: number; endTime?: string; veiculoId?: number; carFunction?: string }
 ): Promise<void> {
   const db = await getDb();
-  const sets = ['status = ?'];
-  const params: (string | number | null)[] = [status];
+  // Compatibilidade com a coluna status da V7: a fase de gravação é
+  // independente da fase de revisão e acompanha a mesma UPDATE atômica.
+  const lifecycleState = lifecycleForStatusChange(status, additional?.endTime !== undefined);
+  const sets = ['status = ?', 'lifecycle_state = ?'];
+  const params: (string | number | null)[] = [status, lifecycleState];
 
   if (additional?.endKm !== undefined) {
     sets.push('end_km = ?');
@@ -730,27 +748,30 @@ export async function updateShiftStatus(
   }
   params.push(shiftId);
 
-  await db.runAsync(`UPDATE shifts SET ${sets.join(', ')} WHERE id = ?`, params);
+  await db.runAsync(
+    `UPDATE shifts SET ${sets.join(', ')} WHERE id = ? AND lifecycle_state = 'recording'`,
+    params
+  );
 }
 
 export async function getPendingShifts(): Promise<ShiftRow[]> {
   const db = await getDb();
   return db.getAllAsync<ShiftRow>(
-    "SELECT * FROM shifts WHERE status = 'pending' ORDER BY id DESC"
+    "SELECT * FROM shifts WHERE status = 'pending' AND lifecycle_state = 'pending_review' ORDER BY id DESC"
   );
 }
 
 export async function getPendingShiftsToClassify(): Promise<ShiftRow[]> {
   const db = await getDb();
   return db.getAllAsync<ShiftRow>(
-    "SELECT * FROM shifts WHERE status = 'pending' AND (end_time IS NOT NULL OR veiculo_id IS NULL) ORDER BY id DESC"
+    "SELECT * FROM shifts WHERE status = 'pending' AND lifecycle_state = 'pending_review' AND end_time IS NOT NULL ORDER BY id DESC"
   );
 }
 
 export async function getPendingShiftsCount(): Promise<number> {
   const db = await getDb();
   const row = await db.getFirstAsync<{ count: number }>(
-    "SELECT COUNT(*) as count FROM shifts WHERE status = 'pending' AND (end_time IS NOT NULL OR veiculo_id IS NULL)"
+    "SELECT COUNT(*) as count FROM shifts WHERE status = 'pending' AND lifecycle_state = 'pending_review' AND end_time IS NOT NULL"
   );
   return row?.count ?? 0;
 }
@@ -766,27 +787,33 @@ export async function classifyPendingShift(
   }
 ): Promise<void> {
   const db = await getDb();
+  let classificationChanges = 0;
   if (data.routePolyline) {
-    await db.runAsync(
+    const update = await db.runAsync(
       `UPDATE shifts
-       SET veiculo_id = ?, vehicle_id = ?, car_function = ?, start_km = ?, end_km = ?, status = 'completed', route_polyline = ?
-       WHERE id = ?`,
+       SET veiculo_id = ?, vehicle_id = ?, car_function = ?, start_km = ?, end_km = ?, status = 'completed', lifecycle_state = 'completed', route_polyline = ?
+       WHERE id = ? AND lifecycle_state = 'pending_review' AND end_time IS NOT NULL`,
       [data.veiculoId, data.veiculoId, data.carFunction, data.startKm, data.endKm, data.routePolyline, shiftId]
     );
+    classificationChanges = update.changes;
   } else {
-    await db.runAsync(
+    const update = await db.runAsync(
       `UPDATE shifts
-       SET veiculo_id = ?, vehicle_id = ?, car_function = ?, start_km = ?, end_km = ?, status = 'completed'
-       WHERE id = ?`,
+       SET veiculo_id = ?, vehicle_id = ?, car_function = ?, start_km = ?, end_km = ?, status = 'completed', lifecycle_state = 'completed'
+       WHERE id = ? AND lifecycle_state = 'pending_review' AND end_time IS NOT NULL`,
       [data.veiculoId, data.veiculoId, data.carFunction, data.startKm, data.endKm, shiftId]
     );
+    classificationChanges = update.changes;
+  }
+  if (classificationChanges !== 1) {
+    throw new Error('Esta viagem não está encerrada e pendente de classificação. Atualize a lista.');
   }
   await bumpVehicleOdometer(data.veiculoId, data.endKm);
 }
 
 export async function discardShift(shiftId: number): Promise<void> {
   const db = await getDb();
-  await db.runAsync("UPDATE shifts SET status = 'discarded' WHERE id = ?", [shiftId]);
+  await db.runAsync("UPDATE shifts SET status = 'discarded', lifecycle_state = 'discarded' WHERE id = ?", [shiftId]);
 }
 
 export async function isGhostTrackingPaused(): Promise<boolean> {
@@ -822,13 +849,34 @@ export async function getGhostActiveShiftId(): Promise<number | null> {
   );
   if (!row?.value) return null;
   const id = parseInt(row.value, 10);
-  return Number.isFinite(id) && id > 0 ? id : null;
+  if (!Number.isInteger(id) || id <= 0) return null;
+  const shift = await db.getFirstAsync<{ id: number }>(
+    `SELECT id FROM shifts WHERE id = ? AND capture_mode = 'automatic'
+       AND session_kind = 'trip' AND lifecycle_state = 'recording' AND end_time IS NULL`,
+    [id]
+  );
+  if (!shift) {
+    await setGhostActiveShiftId(null);
+    return null;
+  }
+  return id;
 }
 
 export async function getManualActiveShiftId(): Promise<number | null> {
   const settings = await getAllSettings();
   const id = Number(settings['manual_active_shift_id']);
-  return Number.isInteger(id) && id > 0 ? id : null;
+  if (!Number.isInteger(id) || id <= 0) return null;
+  const db = await getDb();
+  const shift = await db.getFirstAsync<{ id: number }>(
+    `SELECT id FROM shifts WHERE id = ? AND capture_mode = 'manual'
+       AND session_kind = 'trip' AND lifecycle_state = 'recording' AND end_time IS NULL`,
+    [id]
+  );
+  if (!shift) {
+    await setManualActiveShiftId(null);
+    return null;
+  }
+  return id;
 }
 
 export async function setManualActiveShiftId(shiftId: number | null): Promise<void> {
@@ -855,24 +903,28 @@ export async function setGhostActiveShiftId(shiftId: number | null): Promise<voi
   }
 }
 
-export async function getOpenShiftId(veiculoId?: number): Promise<number | null> {
+export async function getOpenShiftId(veiculoId?: number, kind: 'trip' | 'work_shift' = 'work_shift'): Promise<number | null> {
   const db = await getDb();
   const vehicleId = await resolveVehicleId(veiculoId);
   if (vehicleId == null) return null;
   const rows = await db.getAllAsync<{ id: number }>(
-    'SELECT id FROM shifts WHERE end_time IS NULL AND veiculo_id = ? ORDER BY id DESC LIMIT 1',
-    [vehicleId]
+    `SELECT id FROM shifts WHERE end_time IS NULL AND veiculo_id = ?
+       AND capture_mode = 'manual' AND session_kind = ? AND lifecycle_state = 'recording'
+       ORDER BY id DESC LIMIT 1`,
+    [vehicleId, kind]
   );
   return rows.length > 0 ? rows[0].id : null;
 }
 
-export async function getOpenShift(veiculoId?: number): Promise<ShiftRow | null> {
+export async function getOpenShift(veiculoId?: number, kind: 'trip' | 'work_shift' = 'work_shift'): Promise<ShiftRow | null> {
   const db = await getDb();
   const vehicleId = await resolveVehicleId(veiculoId);
   if (vehicleId == null) return null;
   const row = await db.getFirstAsync<ShiftRow>(
-    'SELECT * FROM shifts WHERE end_time IS NULL AND veiculo_id = ? ORDER BY id DESC LIMIT 1',
-    [vehicleId]
+    `SELECT * FROM shifts WHERE end_time IS NULL AND veiculo_id = ?
+       AND capture_mode = 'manual' AND session_kind = ? AND lifecycle_state = 'recording'
+       ORDER BY id DESC LIMIT 1`,
+    [vehicleId, kind]
   );
   return row ?? null;
 }
@@ -960,12 +1012,12 @@ export async function closeShiftWithRides(
   try {
     if (routePolyline) {
       await db.runAsync(
-        "UPDATE shifts SET end_time = ?, end_km = ?, status = 'completed', route_polyline = ? WHERE id = ?",
+        "UPDATE shifts SET end_time = ?, end_km = ?, status = 'completed', lifecycle_state = 'completed', route_polyline = ? WHERE id = ?",
         [endTime, endKm, routePolyline, shiftId]
       );
     } else {
       await db.runAsync(
-        "UPDATE shifts SET end_time = ?, end_km = ?, status = 'completed' WHERE id = ?",
+        "UPDATE shifts SET end_time = ?, end_km = ?, status = 'completed', lifecycle_state = 'completed' WHERE id = ?",
         [endTime, endKm, shiftId]
       );
     }
@@ -996,12 +1048,12 @@ export async function completePasseioShift(
   const db = await getDb();
   if (routePolyline) {
     await db.runAsync(
-      "UPDATE shifts SET end_time = ?, end_km = ?, status = 'completed', route_polyline = ? WHERE id = ?",
+      "UPDATE shifts SET end_time = ?, end_km = ?, status = 'completed', lifecycle_state = 'completed', route_polyline = ? WHERE id = ?",
       [endTime, endKm, routePolyline, shiftId]
     );
   } else {
     await db.runAsync(
-      "UPDATE shifts SET end_time = ?, end_km = ?, status = 'completed' WHERE id = ?",
+      "UPDATE shifts SET end_time = ?, end_km = ?, status = 'completed', lifecycle_state = 'completed' WHERE id = ?",
       [endTime, endKm, shiftId]
     );
   }
@@ -1180,7 +1232,9 @@ export async function getDashboardData(veiculoId?: number): Promise<DashboardDat
   const turnoResult = vehicleId == null
     ? []
     : await db.getAllAsync<{ id: number }>(
-      'SELECT id FROM shifts WHERE end_time IS NULL AND veiculo_id = ? ORDER BY id DESC LIMIT 1',
+      `SELECT id FROM shifts WHERE end_time IS NULL AND veiculo_id = ?
+         AND capture_mode = 'manual' AND session_kind = 'work_shift' AND lifecycle_state = 'recording'
+         ORDER BY id DESC LIMIT 1`,
       [vehicleId]
     );
   const turnoAbertoId = turnoResult.length > 0 ? turnoResult[0].id : null;
@@ -1853,7 +1907,7 @@ export async function resetFullDatabase(options?: { seedMocks?: boolean }): Prom
       DELETE FROM db_version;
     `);
     await db.execAsync(`
-      INSERT OR REPLACE INTO db_version (id, version) VALUES (1, ${BACKUP_VERSION});
+      INSERT OR REPLACE INTO db_version (id, version) VALUES (1, 8);
       INSERT OR IGNORE INTO settings (key, value) VALUES ('meta_mensal', '4000');
       INSERT OR IGNORE INTO settings (key, value) VALUES ('consumo_estimado', '10.0');
       INSERT OR IGNORE INTO settings (key, value) VALUES ('custo_previsto', '0.30');
@@ -2057,6 +2111,11 @@ export async function importDatabaseBackup(backupJson: string): Promise<void> {
   } finally {
     await db.execAsync('PRAGMA foreign_keys = ON;');
   }
+
+  // Os backups existentes (v4-v6) não possuem capture_mode/lifecycle_state.
+  // Reconstitui conservadoramente os metadados sem reinterpretar históricos.
+  const { reconcileTrackingSessionsAfterBackupRestore } = await import('./initialize');
+  await reconcileTrackingSessionsAfterBackupRestore();
 }
 
 // =============================================================================
