@@ -15,6 +15,7 @@ import { type TrackedRoutePoint } from '@/utils/trackingRoute';
 import { mergeGpsRoute } from '@/utils/gpsTrackEngine';
 import { assessAutomaticTripStop } from '@/utils/automaticTripRules';
 import type { VehicleActivityEvent } from '@/utils/activityRecognitionRules';
+import { trashEligibility, trashPeriod, restorationState } from '@/utils/tripTrashRules';
 import { lifecycleForStatusChange, type CaptureMode, type SessionKind, type LifecycleState } from '@/utils/trackingSession';
 import * as SQLite from 'expo-sqlite';
 import { getDatabase } from './connection';
@@ -161,6 +162,10 @@ export interface ShiftRow {
   lifecycle_state: LifecycleState;
   route_polyline: string | null;
   car_function: string | null;
+  deleted_at: string | null;
+  trash_expires_at: string | null;
+  restore_lifecycle_state: string | null;
+  restore_status: string | null;
 }
 
 export interface TrackingBlackout {
@@ -319,7 +324,7 @@ export async function estimateDailyKm(veiculoId: number, carFunction?: string | 
        SUM(CASE WHEN COALESCE(end_km, start_km) > start_km THEN COALESCE(end_km, start_km) - start_km ELSE 0 END) as km,
        COUNT(*) as dias
      FROM shifts
-     WHERE veiculo_id = ?
+     WHERE veiculo_id = ? AND lifecycle_state <> 'discarded'
        AND end_time IS NOT NULL
        AND datetime(start_time, 'localtime') >= datetime('now', 'localtime', '-30 day')`,
     [veiculoId]
@@ -825,7 +830,7 @@ export async function getTripHistoryPage(
   const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
   const safeOffset = Math.max(0, Math.floor(offset));
   const stateFilter = {
-    all: '',
+    all: " AND lifecycle_state != 'discarded'",
     recording: " AND lifecycle_state = 'recording'",
     pending: " AND lifecycle_state = 'pending_review'",
     completed: " AND lifecycle_state = 'completed'",
@@ -834,7 +839,7 @@ export async function getTripHistoryPage(
   return db.getAllAsync<ShiftRow>(
     `SELECT id, start_time, end_time, start_km, end_km, total_breaks,
        veiculo_id, status, capture_mode, session_kind, lifecycle_state,
-       NULL AS route_polyline, car_function
+       NULL AS route_polyline, car_function, deleted_at, trash_expires_at, restore_lifecycle_state, restore_status
      FROM shifts
      WHERE session_kind = 'trip' ${stateFilter}
      ORDER BY start_time DESC, id DESC LIMIT ? OFFSET ?`,
@@ -845,7 +850,7 @@ export async function getTripHistoryPage(
 export async function getTripHistoryCount(filter: TripHistoryFilter = 'all'): Promise<number> {
   const db = await getDb();
   const stateFilter = {
-    all: '',
+    all: " AND lifecycle_state != 'discarded'",
     recording: " AND lifecycle_state = 'recording'",
     pending: " AND lifecycle_state = 'pending_review'",
     completed: " AND lifecycle_state = 'completed'",
@@ -914,9 +919,108 @@ export async function classifyPendingShift(
   await bumpVehicleOdometer(data.veiculoId, data.endKm);
 }
 
-export async function discardShift(shiftId: number): Promise<void> {
+/**
+ * Arquiva um deslocamento na lixeira (7 dias). Bloqueia vínculos financeiros.
+ * Falso positivo ainda aberto: encerra-o antes de arquivar para não restaurar uma
+ * sessão GPS fantasma. Restaurá-lo produz pendência, nunca gravação em andamento.
+ * Não altera vehicles.km_atual nem combustível, despesas ou outros registros.
+ */
+export async function moveTripToTrash(shiftId: number): Promise<void> {
   const db = await getDb();
-  await db.runAsync("UPDATE shifts SET status = 'discarded', lifecycle_state = 'discarded' WHERE id = ?", [shiftId]);
+  await db.withExclusiveTransactionAsync(async (txn) => {
+    const shift = await txn.getFirstAsync<ShiftRow>(
+      'SELECT * FROM shifts WHERE id = ?', [shiftId]);
+    if (!shift) throw new Error('Deslocamento não encontrado.');
+    const link = await txn.getFirstAsync<{ total: number }>(
+      'SELECT COUNT(*) AS total FROM rides WHERE shift_id = ?', [shiftId]);
+    const reason = trashEligibility(shift.lifecycle_state, shift.session_kind,
+      shift.car_function, link?.total ?? 0, shift.capture_mode);
+    if (reason) throw new Error(reason);
+    const now = Date.now();
+    const { deletedAt, expiresAt } = trashPeriod(now);
+    const originalState = shift.lifecycle_state === 'recording' ? 'pending_review' : shift.lifecycle_state;
+    const originalStatus = originalState === 'completed' ? 'completed' : 'pending';
+    const result = await txn.runAsync(
+      `UPDATE shifts SET status = 'discarded', lifecycle_state = 'discarded',
+         deleted_at = ?, trash_expires_at = ?, restore_lifecycle_state = ?, restore_status = ?,
+         end_time = CASE WHEN end_time IS NULL THEN ? ELSE end_time END
+       WHERE id = ? AND lifecycle_state = ? AND session_kind = 'trip'`,
+      [deletedAt, expiresAt, originalState, originalStatus, deletedAt, shiftId, shift.lifecycle_state]
+    );
+    if (result.changes !== 1) throw new Error('Deslocamento alterado durante o descarte. Atualize a lista.');
+  });
+}
+
+/** Compatibilidade com telas/notificações anteriores. */
+export async function discardShift(shiftId: number): Promise<void> {
+  await moveTripToTrash(shiftId);
+}
+
+export async function restoreTripFromTrash(shiftId: number): Promise<void> {
+  const db = await getDb();
+  await db.withExclusiveTransactionAsync(async (txn) => {
+    const row = await txn.getFirstAsync<ShiftRow>('SELECT * FROM shifts WHERE id = ?', [shiftId]);
+    if (!row || row.lifecycle_state !== 'discarded' || !row.deleted_at) {
+      throw new Error('Esta viagem não está na lixeira recuperável.');
+    }
+    const state = restorationState(row.restore_lifecycle_state);
+    if (!state || !row.trash_expires_at || !Number.isFinite(Date.parse(row.trash_expires_at))
+      || Date.parse(row.trash_expires_at) <= Date.now()) {
+      throw new Error('O prazo de recuperação expirou ou o descarte é anterior à lixeira.');
+    }
+    const status = state === 'completed' ? 'completed' : 'pending';
+    const result = await txn.runAsync(
+      `UPDATE shifts SET status = ?, lifecycle_state = ?, deleted_at = NULL,
+         trash_expires_at = NULL, restore_lifecycle_state = NULL, restore_status = NULL
+       WHERE id = ? AND lifecycle_state = 'discarded' AND deleted_at = ?`,
+      [status, state, shiftId, row.deleted_at]
+    );
+    if (result.changes !== 1) throw new Error('Não foi possível restaurar; atualize a lista.');
+  });
+}
+
+/** Exclusão física somente após o descarte, sem dependências de receitas. */
+export async function deleteTripPermanently(shiftId: number): Promise<void> {
+  const db = await getDb();
+  await db.withExclusiveTransactionAsync(async (txn) => {
+    const row = await txn.getFirstAsync<ShiftRow>('SELECT * FROM shifts WHERE id = ?', [shiftId]);
+    if (!row || row.session_kind !== 'trip' || row.lifecycle_state !== 'discarded' || !row.deleted_at) {
+      throw new Error('Apenas viagens da lixeira recuperável podem ser excluídas.');
+    }
+    if (row.car_function === 'trabalho' && row.restore_lifecycle_state === 'completed') {
+      throw new Error('Viagem profissional concluída: exclusão bloqueada até revisão financeira.');
+    }
+    const links = await txn.getFirstAsync<{ total: number }>('SELECT COUNT(*) AS total FROM rides WHERE shift_id = ?', [shiftId]);
+    if ((links?.total ?? 0) > 0) throw new Error('A viagem possui receitas vinculadas.');
+    const result = await txn.runAsync(
+      "DELETE FROM shifts WHERE id = ? AND lifecycle_state = 'discarded' AND deleted_at IS NOT NULL", [shiftId]
+    );
+    if (result.changes !== 1) throw new Error('Não foi possível excluir; atualize a lista.');
+  });
+}
+
+/** Purga segura de registros com prazo vencido, chamada ao acessar histórico. */
+export async function purgeExpiredTripTrash(): Promise<number> {
+  const db = await getDb();
+  let removed = 0;
+  const now = new Date().toISOString();
+  await db.withExclusiveTransactionAsync(async (txn) => {
+    const expired = await txn.getAllAsync<{ id: number }>(
+      `SELECT s.id FROM shifts s WHERE s.session_kind = 'trip'
+         AND s.lifecycle_state = 'discarded' AND s.deleted_at IS NOT NULL
+         AND s.trash_expires_at IS NOT NULL AND s.trash_expires_at <= ?
+         AND NOT (s.car_function = 'trabalho' AND s.restore_lifecycle_state = 'completed')
+         AND NOT EXISTS (SELECT 1 FROM rides r WHERE r.shift_id = s.id)
+       ORDER BY s.trash_expires_at ASC LIMIT 50`, [now]
+    );
+    for (const row of expired) {
+      const result = await txn.runAsync(
+        "DELETE FROM shifts WHERE id = ? AND lifecycle_state = 'discarded' AND trash_expires_at <= ?", [row.id, now]
+      );
+      removed += result.changes;
+    }
+  });
+  return removed;
 }
 
 export async function isGhostTrackingPaused(): Promise<boolean> {
@@ -1074,7 +1178,7 @@ export async function getWorkedHoursToday(veiculoId?: number): Promise<number> {
   if (vehicleId == null) return 0;
   const turnosHojeRows = await db.getAllAsync<{ start_time: string; end_time: string | null }>(
     `SELECT start_time, end_time FROM shifts
-     WHERE veiculo_id = ? AND date(start_time, 'localtime') = date('now', 'localtime')`,
+     WHERE veiculo_id = ? AND lifecycle_state <> 'discarded' AND date(start_time, 'localtime') = date('now', 'localtime')`,
     [vehicleId]
   );
 
@@ -1369,7 +1473,7 @@ export async function getDashboardData(veiculoId?: number): Promise<DashboardDat
     : await db.getAllAsync<{ total: number }>(`
     SELECT SUM(r.amount) as total FROM rides r
     INNER JOIN shifts s ON s.id = r.shift_id
-    WHERE s.veiculo_id = ?
+    WHERE s.lifecycle_state <> 'discarded' AND s.veiculo_id = ?
       AND strftime('%Y-%m', r.timestamp, 'localtime') = strftime('%Y-%m', 'now', 'localtime')
   `, [vehicleId]);
   const receitaBruta = caixaResult[0]?.total ?? 0;
@@ -1423,7 +1527,7 @@ export async function getDashboardData(veiculoId?: number): Promise<DashboardDat
     ? [{ total: 0 }]
     : await db.getAllAsync<{ total: number }>(`
     SELECT SUM((julianday(end_time) - julianday(start_time)) * 24) as total FROM shifts
-    WHERE veiculo_id = ? AND strftime('%Y-%m', start_time, 'localtime') = strftime('%Y-%m', 'now', 'localtime') AND end_time IS NOT NULL
+    WHERE veiculo_id = ? AND lifecycle_state <> 'discarded' AND strftime('%Y-%m', start_time, 'localtime') = strftime('%Y-%m', 'now', 'localtime') AND end_time IS NOT NULL
   `, [vehicleId]);
   const totalH = horasResult[0]?.total ?? 0;
 
@@ -1463,7 +1567,7 @@ export async function getDashboardData(veiculoId?: number): Promise<DashboardDat
     `SELECT s.start_time, s.end_time, s.start_km, s.end_km, COALESCE(SUM(r.amount), 0) as receita
      FROM shifts s
      LEFT JOIN rides r ON r.shift_id = s.id
-      WHERE s.end_time IS NOT NULL
+      WHERE s.end_time IS NOT NULL AND s.lifecycle_state <> 'discarded'
         AND s.veiculo_id = ?
         AND strftime('%Y-%m', s.start_time, 'localtime') = strftime('%Y-%m', 'now', 'localtime')
      GROUP BY s.id`,
@@ -1524,7 +1628,7 @@ export async function getDashboardData(veiculoId?: number): Promise<DashboardDat
     `SELECT s.id, s.start_time, s.end_time, s.start_km, s.end_km, COALESCE(SUM(r.amount), 0) as receita
      FROM shifts s
      LEFT JOIN rides r ON r.shift_id = s.id
-     WHERE s.end_time IS NOT NULL
+     WHERE s.end_time IS NOT NULL AND s.lifecycle_state <> 'discarded'
        AND s.veiculo_id = ?
        AND datetime(s.start_time, 'localtime') >= datetime('now', 'localtime', '-30 day')
      GROUP BY s.id`,
@@ -1667,7 +1771,7 @@ export async function getFinancialDataByMonth(mesAlvo: string, veiculoId?: numbe
     (SELECT GROUP_CONCAT(DISTINCT platform) FROM rides WHERE shift_id = s.id) as platforms,
     (s.end_km - s.start_km) || 'km • ' || (SELECT COUNT(*) FROM rides WHERE shift_id = s.id) || ' viagens' as details
     FROM shifts s
-    WHERE s.end_time IS NOT NULL
+    WHERE s.end_time IS NOT NULL AND s.lifecycle_state <> 'discarded'
       AND strftime('%Y-%m', s.start_time, 'localtime') = ?
       AND (? IS NULL OR s.veiculo_id = ?)
   `, [mesAlvo, vehicleId, vehicleId]);
@@ -1691,7 +1795,7 @@ export async function getFinancialDataByMonth(mesAlvo: string, veiculoId?: numbe
     SELECT r.platform, SUM(r.amount) as total
     FROM rides r
     INNER JOIN shifts s ON s.id = r.shift_id
-    WHERE strftime('%Y-%m', r.timestamp, 'localtime') = ?
+    WHERE s.lifecycle_state <> 'discarded' AND strftime('%Y-%m', r.timestamp, 'localtime') = ?
       AND (? IS NULL OR s.veiculo_id = ?)
     GROUP BY r.platform
     ORDER BY total DESC
@@ -1712,7 +1816,7 @@ export async function getReceitaPorDia(mesAlvo: string, veiculoId?: number): Pro
     `SELECT date(r.timestamp, 'localtime') as date, SUM(r.amount) as total
      FROM rides r
      INNER JOIN shifts s ON s.id = r.shift_id
-     WHERE strftime('%Y-%m', r.timestamp, 'localtime') = ?
+     WHERE s.lifecycle_state <> 'discarded' AND strftime('%Y-%m', r.timestamp, 'localtime') = ?
        AND (? IS NULL OR s.veiculo_id = ?)
      GROUP BY date(r.timestamp, 'localtime')
      ORDER BY date`,
@@ -1833,7 +1937,7 @@ export async function getMetricasLucratividadePorMes(quantidadeMeses: number, ve
       db.getAllAsync<{ total: number }>(
         `SELECT COALESCE(SUM(r.amount), 0) as total FROM rides r
          INNER JOIN shifts s ON s.id = r.shift_id
-         WHERE strftime('%Y-%m', r.timestamp, 'localtime') = ?
+         WHERE s.lifecycle_state <> 'discarded' AND strftime('%Y-%m', r.timestamp, 'localtime') = ?
            AND (? IS NULL OR s.veiculo_id = ?)`,
         [mes, vehicleId, vehicleId]
       ),
@@ -1924,7 +2028,7 @@ export async function getHeatmapInsightByMonth(mesAlvo: string, veiculoId?: numb
     `SELECT s.start_time, s.end_time, COALESCE(SUM(r.amount), 0) as total
      FROM shifts s
      LEFT JOIN rides r ON r.shift_id = s.id
-     WHERE s.end_time IS NOT NULL AND strftime('%Y-%m', s.start_time, 'localtime') = ?
+     WHERE s.end_time IS NOT NULL AND s.lifecycle_state <> 'discarded' AND strftime('%Y-%m', s.start_time, 'localtime') = ?
        AND (? IS NULL OR s.veiculo_id = ?)
      GROUP BY s.id
      HAVING total > 0`,

@@ -42,10 +42,10 @@ export async function ensureTrackingSchemaReady(): Promise<void> {
   const db = await getDatabase();
   try {
     const row = await db.getFirstAsync<{ version: number }>('SELECT version FROM db_version WHERE id = 1');
-    if ((row?.version ?? 0) >= 8) {
+    if ((row?.version ?? 0) >= 9) {
       // Garante que um db_version restaurado ou inconsistente não esconda
       // colunas faltantes após uma importação/interrupção.
-      await db.getFirstAsync('SELECT capture_mode, session_kind, lifecycle_state FROM shifts LIMIT 1');
+      await db.getFirstAsync('SELECT capture_mode, session_kind, lifecycle_state, deleted_at, trash_expires_at FROM shifts LIMIT 1');
       trackingSchemaReady = true;
       return;
     }
@@ -104,7 +104,11 @@ export async function initializeDatabase() {
       car_function TEXT,
       capture_mode TEXT NOT NULL DEFAULT 'legacy',
       session_kind TEXT NOT NULL DEFAULT 'trip',
-      lifecycle_state TEXT
+      lifecycle_state TEXT,
+      deleted_at TEXT,
+      trash_expires_at TEXT,
+      restore_lifecycle_state TEXT,
+      restore_status TEXT
     );
 
     CREATE TABLE IF NOT EXISTS rides (
@@ -318,6 +322,9 @@ export async function initializeDatabase() {
   await migrateToV8(db, currentVersion);
   currentVersion = Math.max(currentVersion, 8);
 
+  await migrateToV9(db, currentVersion);
+  currentVersion = Math.max(currentVersion, 9);
+
   logger.info({ context: 'Database.initialize', message: 'Banco de dados pronto e verificado.' });
 }
 
@@ -496,9 +503,25 @@ async function migrateToV8(db: SQLite.SQLiteDatabase, currentVersion: number) {
   });
 }
 
+/**
+ * V9: lixeira recuperável. Descartes antigos não recebem prazo: nunca apagar
+ * automaticamente registros anteriores que não têm metadata de recuperação.
+ */
+async function migrateToV9(db: SQLite.SQLiteDatabase, currentVersion: number) {
+  await ensureColumnExists(db, 'shifts', 'deleted_at', 'ALTER TABLE shifts ADD COLUMN deleted_at TEXT;');
+  await ensureColumnExists(db, 'shifts', 'trash_expires_at', 'ALTER TABLE shifts ADD COLUMN trash_expires_at TEXT;');
+  await ensureColumnExists(db, 'shifts', 'restore_lifecycle_state', 'ALTER TABLE shifts ADD COLUMN restore_lifecycle_state TEXT;');
+  await ensureColumnExists(db, 'shifts', 'restore_status', 'ALTER TABLE shifts ADD COLUMN restore_status TEXT;');
+  await db.execAsync('CREATE INDEX IF NOT EXISTS idx_shifts_trash_expires ON shifts(trash_expires_at);');
+  if (currentVersion < 9) {
+    await db.runAsync('UPDATE db_version SET version = 9 WHERE id = 1');
+  }
+}
+
 /** Importações de backup V4-V6 restauram linhas sem os metadados V8. */
 export async function reconcileTrackingSessionsAfterBackupRestore(): Promise<void> {
   const db = await getDatabase();
   await migrateToV7(db, 6);
   await migrateToV8(db, 7);
+  await migrateToV9(db, 8);
 }

@@ -4,6 +4,10 @@ import {
   getTripHistoryCount,
   getTripHistoryPage,
   listVehicles,
+  moveTripToTrash,
+  restoreTripFromTrash,
+  deleteTripPermanently,
+  purgeExpiredTripTrash,
   type ShiftRow,
   type TripHistoryFilter,
   type VehicleRow,
@@ -12,6 +16,7 @@ import ClassifyPendingShiftModal from '@/components/ClassifyPendingShiftModal';
 import RouteSummaryModal from '@/components/RouteSummaryModal';
 import { gpsDistanceKm } from '@/utils/gpsTrackEngine';
 import { odometerDelta, tripDurationMinutes, tripStatusLabel } from '@/utils/tripHistoryRules';
+import { daysUntilPurge } from '@/utils/tripTrashRules';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from 'expo-router';
 import React, { useCallback, useState } from 'react';
@@ -24,7 +29,7 @@ const FILTERS: { value: TripHistoryFilter; label: string }[] = [
   { value: 'pending', label: 'Pendentes' },
   { value: 'completed', label: 'Concluídos' },
   { value: 'recording', label: 'Em andamento' },
-  { value: 'discarded', label: 'Descartados' },
+  { value: 'discarded', label: 'Lixeira' },
 ];
 
 type RoutePoint = { latitude: number; longitude: number; timestamp?: number };
@@ -51,6 +56,8 @@ export default function DeslocamentosScreen() {
   const load = useCallback(async (selectedFilter: TripHistoryFilter = filter) => {
     setLoading(true);
     try {
+      // Purga somente descartes com prazo explícito vencido; nunca históricos legados.
+      await purgeExpiredTripTrash();
       const [nextRows, count, nextVehicles] = await Promise.all([
         getTripHistoryPage(selectedFilter, PAGE_SIZE, 0),
         getTripHistoryCount(selectedFilter),
@@ -111,11 +118,47 @@ export default function DeslocamentosScreen() {
     }
   };
 
+  const errorText = (e: unknown) => e instanceof Error ? e.message : 'Não foi possível concluir a operação.';
+
+  const discardItem = (item: ShiftRow) => {
+    Alert.alert('Mover para a lixeira',
+      'Este deslocamento ficará recuperável por 7 dias. O hodômetro atual não será reduzido. Viagens com receitas ou vínculos profissionais são protegidas.', [
+        { text: 'Cancelar', style: 'cancel' },
+        { text: 'Mover para lixeira', style: 'destructive', onPress: () => { void (async () => {
+          try { await moveTripToTrash(item.id); await load(); }
+          catch (e) { Alert.alert('Descarte não permitido', errorText(e)); }
+        })(); } },
+      ]);
+  };
+
+  const restoreItem = (item: ShiftRow) => {
+    Alert.alert('Restaurar deslocamento', 'A viagem voltará para o estado anterior, sem alterar o hodômetro atual.', [
+      { text: 'Cancelar', style: 'cancel' },
+      { text: 'Restaurar', onPress: () => { void (async () => {
+        try { await restoreTripFromTrash(item.id); await load(); }
+        catch (e) { Alert.alert('Não foi possível restaurar', errorText(e)); }
+      })(); } },
+    ]);
+  };
+
+  const deleteForever = (item: ShiftRow) => {
+    Alert.alert('Exclusão definitiva', 'Esta ação não pode ser desfeita. A viagem e suas coordenadas serão excluídas do aparelho; o hodômetro permanecerá inalterado.', [
+      { text: 'Cancelar', style: 'cancel' },
+      { text: 'Excluir definitivamente', style: 'destructive', onPress: () => { void (async () => {
+        try { await deleteTripPermanently(item.id); await load(); }
+        catch (e) { Alert.alert('Exclusão bloqueada', errorText(e)); }
+      })(); } },
+    ]);
+  };
+
   const renderItem = ({ item }: { item: ShiftRow }) => {
     const vehicle = vehicles.find((v) => v.id === item.veiculo_id);
     const km = odometerDelta(item.start_km, item.end_km);
     const duration = tripDurationMinutes(item.start_time, item.end_time);
     const isPending = item.lifecycle_state === 'pending_review';
+    const isTrash = item.lifecycle_state === 'discarded';
+    const trashDays = daysUntilPurge(item.trash_expires_at, Date.now());
+    const recoverable = isTrash && !!item.deleted_at && !!item.restore_lifecycle_state && trashDays !== 0;
     const statusColor = isPending ? colors.warning : item.lifecycle_state === 'completed' ? colors.primary : colors.textSecondary;
     return (
       <View style={styles.card}>
@@ -132,6 +175,10 @@ export default function DeslocamentosScreen() {
           {km != null ? `${km.toLocaleString('pt-BR')} km (hodômetro)` : 'Km ainda não confirmada'}
           {' · '}{duration != null ? `${duration} min` : 'Em aberto'}
         </Text>
+        {isTrash && <Text style={styles.trashInfo}>
+          {trashDays == null ? 'Descarte antigo: sem prazo ou restauração automática' :
+            trashDays > 0 ? `Lixeira: ${trashDays} dia(s) para recuperação` : 'Prazo de recuperação encerrado'}
+        </Text>}
         <View style={styles.actions}>
           <TouchableOpacity style={styles.secondaryBtn} onPress={() => { void previewMap(item); }}>
             <Ionicons name="map-outline" size={18} color={colors.primary} />
@@ -140,6 +187,24 @@ export default function DeslocamentosScreen() {
           {isPending && (
             <TouchableOpacity style={styles.primaryBtn} onPress={() => { setClassifyShiftId(item.id); setClassifyVisible(true); }}>
               <Text style={styles.primaryText}>Classificar</Text>
+            </TouchableOpacity>
+          )}
+          {!isTrash && item.lifecycle_state !== 'recording' && (
+            <TouchableOpacity style={styles.dangerBtn} onPress={() => discardItem(item)}>
+              <Ionicons name="trash-outline" size={16} color={colors.danger} />
+              <Text style={styles.dangerText}>Descartar</Text>
+            </TouchableOpacity>
+          )}
+          {recoverable && (
+            <TouchableOpacity style={styles.secondaryBtn} onPress={() => restoreItem(item)}>
+              <Ionicons name="refresh-outline" size={16} color={colors.primary} />
+              <Text style={styles.secondaryText}>Restaurar</Text>
+            </TouchableOpacity>
+          )}
+          {isTrash && !!item.deleted_at && (
+            <TouchableOpacity style={styles.dangerBtn} onPress={() => deleteForever(item)}>
+              <Ionicons name="trash-outline" size={16} color={colors.danger} />
+              <Text style={styles.dangerText}>Excluir definitivamente</Text>
             </TouchableOpacity>
           )}
         </View>
@@ -217,6 +282,9 @@ const styles = StyleSheet.create({
   vehicle: { color: colors.text, marginTop: 12, fontSize: 16, fontWeight: '600' },
   detail: { color: colors.textSecondary, marginTop: 7, fontSize: 13 },
   actions: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 15, flexWrap: 'wrap' },
+  trashInfo: { color: colors.textSecondary, marginTop: 10, fontSize: 12 },
+  dangerBtn: { borderColor: colors.danger, borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  dangerText: { color: colors.danger, fontWeight: '600' },
   secondaryBtn: { borderColor: colors.primary, borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 8 },
   secondaryText: { color: colors.primary, fontWeight: 'bold' },
   primaryBtn: { backgroundColor: colors.primary, borderRadius: 10, paddingHorizontal: 18, paddingVertical: 11 },
