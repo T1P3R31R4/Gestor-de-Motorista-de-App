@@ -66,6 +66,12 @@ function CustomDrawerContent(props: any) {
       visible: true,
     },
     {
+      name: 'deslocamentos',
+      label: 'Deslocamentos',
+      icon: 'map-outline' as const,
+      visible: true,
+    },
+    {
       name: 'manutencao',
       label: 'Manutenção',
       icon: 'construct-outline' as const,
@@ -296,6 +302,14 @@ export default function DrawerLayout() {
           options={{
             drawerLabel: 'Minha Garagem',
             headerTitle: 'Minha Garagem',
+          }}
+        />
+
+        <Drawer.Screen
+          name="deslocamentos"
+          options={{
+            drawerLabel: 'Deslocamentos',
+            headerTitle: 'Deslocamentos',
           }}
         />
 

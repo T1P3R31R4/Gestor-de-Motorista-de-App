@@ -809,6 +809,54 @@ export async function finalizeAutomaticShiftIfRecording(
   return finalized;
 }
 
+/**
+ * Histórico de deslocamentos individuais, com paginação e rota carregada sob demanda.
+ * Não inclui turnos de trabalho; estes terão seu próprio resumo consolidado.
+ * A listagem não consulta a polyline para evitar carregar milhares de coordenadas.
+ */
+export type TripHistoryFilter = 'all' | 'recording' | 'pending' | 'completed' | 'discarded';
+
+export async function getTripHistoryPage(
+  filter: TripHistoryFilter = 'all',
+  limit = 30,
+  offset = 0,
+): Promise<ShiftRow[]> {
+  const db = await getDb();
+  const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+  const safeOffset = Math.max(0, Math.floor(offset));
+  const stateFilter = {
+    all: '',
+    recording: " AND lifecycle_state = 'recording'",
+    pending: " AND lifecycle_state = 'pending_review'",
+    completed: " AND lifecycle_state = 'completed'",
+    discarded: " AND lifecycle_state = 'discarded'",
+  }[filter];
+  return db.getAllAsync<ShiftRow>(
+    `SELECT id, start_time, end_time, start_km, end_km, total_breaks,
+       veiculo_id, status, capture_mode, session_kind, lifecycle_state,
+       NULL AS route_polyline, car_function
+     FROM shifts
+     WHERE session_kind = 'trip' ${stateFilter}
+     ORDER BY start_time DESC, id DESC LIMIT ? OFFSET ?`,
+    [safeLimit, safeOffset],
+  );
+}
+
+export async function getTripHistoryCount(filter: TripHistoryFilter = 'all'): Promise<number> {
+  const db = await getDb();
+  const stateFilter = {
+    all: '',
+    recording: " AND lifecycle_state = 'recording'",
+    pending: " AND lifecycle_state = 'pending_review'",
+    completed: " AND lifecycle_state = 'completed'",
+    discarded: " AND lifecycle_state = 'discarded'",
+  }[filter];
+  const row = await db.getFirstAsync<{ total: number }>(
+    `SELECT COUNT(*) AS total FROM shifts WHERE session_kind = 'trip' ${stateFilter}`,
+  );
+  return row?.total ?? 0;
+}
+
 export async function getPendingShifts(): Promise<ShiftRow[]> {
   const db = await getDb();
   return db.getAllAsync<ShiftRow>(

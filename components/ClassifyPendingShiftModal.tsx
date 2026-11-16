@@ -36,12 +36,15 @@ export interface ClassifyPendingShiftModalProps {
   visible: boolean;
   onClose: () => void;
   onClassified?: () => void;
+  /** Quando aberto pelo histórico, iniciar pela viagem selecionada. */
+  initialShiftId?: number | null;
 }
 
 export default function ClassifyPendingShiftModal({
   visible,
   onClose,
   onClassified,
+  initialShiftId = null,
 }: ClassifyPendingShiftModalProps) {
   const insets = useSafeAreaInsets();
 
@@ -64,7 +67,7 @@ export default function ClassifyPendingShiftModal({
     if (visible) {
       loadData();
     }
-  }, [visible]);
+  }, [visible, initialShiftId]);
 
   const loadData = async () => {
     setLoading(true);
@@ -75,10 +78,11 @@ export default function ClassifyPendingShiftModal({
       ]);
       setPendingShifts(shifts);
       setVehicles(vecs);
-      setCurrentIndex(0);
+      const selectedIndex = initialShiftId == null ? 0 : Math.max(0, shifts.findIndex((shift) => shift.id === initialShiftId));
+      setCurrentIndex(selectedIndex);
 
       if (shifts.length > 0 && vecs.length > 0) {
-        initFormForShift(shifts[0], vecs);
+        initFormForShift(shifts[selectedIndex], vecs);
       }
     } catch (err) {
       logger.error({ context: 'ClassifyPendingShiftModal.loadData', message: 'Erro ao carregar dados', error: err });

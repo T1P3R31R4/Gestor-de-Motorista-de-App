@@ -3,6 +3,7 @@ import {
   measuredRouteDistanceKm,
   mergeTrackedRoutePoints,
   type RouteCoverage,
+  type RouteMapPoint,
   type TrackedRoutePoint,
 } from './trackingRoute';
 
@@ -110,6 +111,6 @@ export function summarizeGpsRoute(points: TrackedRoutePoint[]): GpsRouteSnapshot
 }
 
 /** Serve também para a UI consultar a distância sem alterar a rota salva. */
-export function gpsDistanceKm(points: TrackedRoutePoint[], excludeCoverageGaps = true): number {
+export function gpsDistanceKm(points: RouteMapPoint[], excludeCoverageGaps = true): number {
   return measuredRouteDistanceKm(points, excludeCoverageGaps);
 }

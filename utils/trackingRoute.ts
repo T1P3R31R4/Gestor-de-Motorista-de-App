@@ -154,7 +154,7 @@ export function mergeTrackedRoutePoints(
 }
 
 export function measuredRouteDistanceKm(
-  points: TrackedRoutePoint[],
+  points: RouteMapPoint[],
   excludeCoverageGaps = false
 ): number {
   // Com lacunas confirmadas, não somar a linha reta que apenas liga dois fixes.

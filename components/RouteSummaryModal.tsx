@@ -47,6 +47,9 @@ export interface RouteSummaryModalProps {
   title?: string;
   confirmText?: string;
   isSaving?: boolean;
+  /** Visualização sem editar ou confirmar o hodômetro. */
+  readOnly?: boolean;
+  kmFinalRegistrada?: number | null;
 }
 
 export default function RouteSummaryModal({
@@ -59,6 +62,8 @@ export default function RouteSummaryModal({
   title = 'Resumo do Deslocamento',
   confirmText = 'Confirmar e Finalizar',
   isSaving = false,
+  readOnly = false,
+  kmFinalRegistrada = null,
 }: RouteSummaryModalProps) {
   const insets = useSafeAreaInsets();
   const mapRef = useRef<any>(null);
@@ -187,7 +192,7 @@ export default function RouteSummaryModal({
   }, [visible, isModalShown, isMapReady, mapLayout.width, mapLayout.height, displayCoords, hasValidPolyline]);
 
   const parsedFinalKm = parseInt(kmFinalInput, 10) || effectiveStartKm;
-  const rodagemCalculada = Math.max(0, parsedFinalKm - effectiveStartKm);
+  const rodagemCalculada = Math.max(0, (readOnly && kmFinalRegistrada != null ? kmFinalRegistrada : parsedFinalKm) - effectiveStartKm);
 
   const handleAdjustKm = (delta: number) => {
     const current = parseInt(kmFinalInput, 10) || suggestedKm;
@@ -353,13 +358,13 @@ export default function RouteSummaryModal({
               <Ionicons name="car-outline" size={18} color={colors.accentGold} />
               <Text style={styles.statLabel}>Total Rodado</Text>
               <Text style={[styles.statValue, { color: colors.accentGold }]}>
-                {rodagemCalculada} km
+                {readOnly && kmFinalRegistrada == null ? "—" : `${rodagemCalculada} km`}
               </Text>
             </View>
           </View>
 
           {/* Card de Ajuste da Km Final */}
-          <View style={styles.kmInputCard}>
+          {!readOnly && <View style={styles.kmInputCard}>
             <View style={styles.kmCardHeader}>
               <Ionicons name="create-outline" size={20} color={colors.primary} />
               <Text style={styles.kmCardTitle}>Hodômetro Final (Painel do Carro)</Text>
@@ -405,11 +410,17 @@ export default function RouteSummaryModal({
                 Restaurar sugestão GPS ({suggestedKm} km)
               </Text>
             </TouchableOpacity>
-          </View>
+          </View>}
+          {readOnly && kmFinalRegistrada != null && (
+            <View style={styles.kmInputCard}>
+              <Text style={styles.kmCardTitle}>Hodômetro final registrado</Text>
+              <Text style={styles.kmCardDesc}>{kmFinalRegistrada.toLocaleString('pt-BR')} km</Text>
+            </View>
+          )}
         </ScrollView>
 
         {/* Footer com Botão de Confirmação */}
-        <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+        {!readOnly && <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 16) }]}>
           <TouchableOpacity
             style={[styles.confirmButton, isSaving && { opacity: 0.7 }]}
             onPress={handleConfirm}
@@ -425,7 +436,7 @@ export default function RouteSummaryModal({
               </>
             )}
           </TouchableOpacity>
-        </View>
+        </View>}
       </KeyboardAvoidingView>
     </Modal>
   );
