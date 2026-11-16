@@ -22,3 +22,8 @@ export function odometerDelta(startKm: number, endKm: number | null): number | n
   if (endKm == null || !Number.isFinite(startKm) || !Number.isFinite(endKm) || endKm < startKm) return null;
   return endKm - startKm;
 }
+
+/** 1 = ao menos um ponto GPS válido encontrado na consulta leve do histórico. */
+export function hasUsableTripRoute(flag: number | null | undefined): boolean {
+  return flag === 1;
+}

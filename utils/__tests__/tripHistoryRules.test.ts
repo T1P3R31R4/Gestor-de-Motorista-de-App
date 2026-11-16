@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { odometerDelta, tripDurationMinutes, tripStatusLabel } from '../tripHistoryRules';
+import { hasUsableTripRoute, odometerDelta, tripDurationMinutes, tripStatusLabel } from '../tripHistoryRules';
 
 describe('histórico de deslocamentos — apresentação', () => {
   it('diferencia todos os quatro estados', () => {
@@ -24,5 +24,11 @@ describe('histórico de deslocamentos — apresentação', () => {
   });
   it('preserva o hodômetro confirmado quando disponível', () => {
     expect(odometerDelta(15857, 15863)).toBe(6);
+  });
+  it('mostra Ver mapa apenas com indicador de coordenadas válidas', () => {
+    expect(hasUsableTripRoute(1)).toBe(true);
+    expect(hasUsableTripRoute(0)).toBe(false);
+    expect(hasUsableTripRoute(null)).toBe(false);
+    expect(hasUsableTripRoute(undefined)).toBe(false);
   });
 });

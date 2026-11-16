@@ -821,11 +821,14 @@ export async function finalizeAutomaticShiftIfRecording(
  */
 export type TripHistoryFilter = 'all' | 'recording' | 'pending' | 'completed' | 'discarded';
 
+/** Lista leve: o sinal de rota vem do SQLite, sem transportar todos os pontos GPS. */
+export type TripHistoryRow = ShiftRow & { has_valid_route: number };
+
 export async function getTripHistoryPage(
   filter: TripHistoryFilter = 'all',
   limit = 30,
   offset = 0,
-): Promise<ShiftRow[]> {
+): Promise<TripHistoryRow[]> {
   const db = await getDb();
   const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
   const safeOffset = Math.max(0, Math.floor(offset));
@@ -836,10 +839,22 @@ export async function getTripHistoryPage(
     completed: " AND lifecycle_state = 'completed'",
     discarded: " AND lifecycle_state = 'discarded'",
   }[filter];
-  return db.getAllAsync<ShiftRow>(
+  return db.getAllAsync<TripHistoryRow>(
     `SELECT id, start_time, end_time, start_km, end_km, total_breaks,
        veiculo_id, status, capture_mode, session_kind, lifecycle_state,
-       NULL AS route_polyline, car_function, deleted_at, trash_expires_at, restore_lifecycle_state, restore_status
+       NULL AS route_polyline, car_function, deleted_at, trash_expires_at, restore_lifecycle_state, restore_status,
+       CASE
+         WHEN route_polyline IS NULL OR json_valid(route_polyline) = 0 THEN 0
+         WHEN json_type(route_polyline) != 'array' THEN 0
+         ELSE EXISTS (
+           SELECT 1 FROM json_each(route_polyline) AS point
+           WHERE point.type = 'object'
+             AND json_type(CASE WHEN point.type = 'object' THEN point.value ELSE '{}' END, '$.latitude') IN ('integer', 'real')
+             AND json_type(CASE WHEN point.type = 'object' THEN point.value ELSE '{}' END, '$.longitude') IN ('integer', 'real')
+             AND json_extract(CASE WHEN point.type = 'object' THEN point.value ELSE '{}' END, '$.latitude') BETWEEN -90 AND 90
+             AND json_extract(CASE WHEN point.type = 'object' THEN point.value ELSE '{}' END, '$.longitude') BETWEEN -180 AND 180
+         )
+       END AS has_valid_route
      FROM shifts
      WHERE session_kind = 'trip' ${stateFilter}
      ORDER BY start_time DESC, id DESC LIMIT ? OFFSET ?`,

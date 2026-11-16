@@ -10,12 +10,13 @@ import {
   purgeExpiredTripTrash,
   type ShiftRow,
   type TripHistoryFilter,
+  type TripHistoryRow,
   type VehicleRow,
 } from '@/database/services';
 import ClassifyPendingShiftModal from '@/components/ClassifyPendingShiftModal';
 import RouteSummaryModal from '@/components/RouteSummaryModal';
 import { gpsDistanceKm } from '@/utils/gpsTrackEngine';
-import { odometerDelta, tripDurationMinutes, tripStatusLabel } from '@/utils/tripHistoryRules';
+import { hasUsableTripRoute, odometerDelta, tripDurationMinutes, tripStatusLabel } from '@/utils/tripHistoryRules';
 import { daysUntilPurge } from '@/utils/tripTrashRules';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from 'expo-router';
@@ -42,7 +43,7 @@ const formatDate = (iso: string) => {
 export default function DeslocamentosScreen() {
   const insets = useSafeAreaInsets();
   const [filter, setFilter] = useState<TripHistoryFilter>('all');
-  const [rows, setRows] = useState<ShiftRow[]>([]);
+  const [rows, setRows] = useState<TripHistoryRow[]>([]);
   const [vehicles, setVehicles] = useState<VehicleRow[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -151,7 +152,7 @@ export default function DeslocamentosScreen() {
     ]);
   };
 
-  const renderItem = ({ item }: { item: ShiftRow }) => {
+  const renderItem = ({ item }: { item: TripHistoryRow }) => {
     const vehicle = vehicles.find((v) => v.id === item.veiculo_id);
     const km = odometerDelta(item.start_km, item.end_km);
     const duration = tripDurationMinutes(item.start_time, item.end_time);
@@ -180,10 +181,17 @@ export default function DeslocamentosScreen() {
             trashDays > 0 ? `Lixeira: ${trashDays} dia(s) para recuperação` : 'Prazo de recuperação encerrado'}
         </Text>}
         <View style={styles.actions}>
-          <TouchableOpacity style={styles.secondaryBtn} onPress={() => { void previewMap(item); }}>
-            <Ionicons name="map-outline" size={18} color={colors.primary} />
-            <Text style={styles.secondaryText}>Ver mapa</Text>
-          </TouchableOpacity>
+          {hasUsableTripRoute(item.has_valid_route) ? (
+            <TouchableOpacity style={styles.secondaryBtn} onPress={() => { void previewMap(item); }}>
+              <Ionicons name="map-outline" size={18} color={colors.primary} />
+              <Text style={styles.secondaryText}>Ver mapa</Text>
+            </TouchableOpacity>
+          ) : (
+            <View style={styles.routeUnavailable}>
+              <Ionicons name="map-outline" size={18} color={colors.textSecondary} />
+              <Text style={styles.routeUnavailableText}>Trajeto indisponível</Text>
+            </View>
+          )}
           {isPending && (
             <TouchableOpacity style={styles.primaryBtn} onPress={() => { setClassifyShiftId(item.id); setClassifyVisible(true); }}>
               <Text style={styles.primaryText}>Classificar</Text>
@@ -286,6 +294,8 @@ const styles = StyleSheet.create({
   dangerBtn: { borderColor: colors.danger, borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 6 },
   dangerText: { color: colors.danger, fontWeight: '600' },
   secondaryBtn: { borderColor: colors.primary, borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  routeUnavailable: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10, paddingHorizontal: 2 },
+  routeUnavailableText: { color: colors.textSecondary, fontSize: 13, fontWeight: '500' },
   secondaryText: { color: colors.primary, fontWeight: 'bold' },
   primaryBtn: { backgroundColor: colors.primary, borderRadius: 10, paddingHorizontal: 18, paddingVertical: 11 },
   primaryText: { color: colors.textOnPrimary, fontWeight: 'bold' },
