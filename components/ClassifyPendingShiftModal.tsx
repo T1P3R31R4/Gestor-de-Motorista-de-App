@@ -176,6 +176,11 @@ export default function ClassifyPendingShiftModal({
                 const parsed = JSON.parse(settings['ghost_gps_origin_last'] || 'null');
                 if (parsed?.shiftId === currentShift.id) originDiagnostic = parsed;
               } catch { /* sem metadados de origem */ }
+              let stopDiagnostic: unknown = null;
+              try {
+                const parsed = JSON.parse(settings['ghost_stop_last'] || 'null');
+                if (parsed?.shiftId === currentShift.id) stopDiagnostic = parsed;
+              } catch { /* sem metadados de parada */ }
               const coverage = analyzeRouteCoverage(routeCoords);
               const rawDistanceKm = gpsDistanceKm(routeCoords, false);
               const legs = routeCoords.slice(1).map((point, idx) => {
@@ -199,7 +204,7 @@ export default function ClassifyPendingShiftModal({
                 };
               });
               const report = {
-                version: 'piloto-v6.3-diag',
+                version: 'etapa4-stop-diagnostic',
                 createdAt: new Date().toISOString(),
                 trip: {
                   id: currentShift.id,
@@ -216,6 +221,7 @@ export default function ClassifyPendingShiftModal({
                 },
                 lastAnomaly,
                 originDiagnostic,
+                stopDiagnostic,
                 activityRecognition: getActivityRecognitionDiagnostic(),
                 points: routeCoords,
               };

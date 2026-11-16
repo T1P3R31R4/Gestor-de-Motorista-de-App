@@ -244,31 +244,27 @@ export default function ConfigRastreamentoScreen() {
 
       {/* Card Janelas de Bloqueio (Blackouts) */}
       <View style={styles.card}>
-        <View style={styles.blackoutHeaderRow}>
-          <View style={{ flex: 1, marginRight: 10 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 4 }}>
-              <Ionicons name="shield-checkmark-outline" size={20} color={colors.accentGold} style={{ marginRight: 6 }} />
-              <Text style={styles.cardTitle}>Janelas de Bloqueio</Text>
-            </View>
-            <Text style={styles.cardDesc}>
-              Horários e dias onde o rastreamento é pausado para preservar sua privacidade (ex: uso pessoal).
-            </Text>
-          </View>
-
-          <TouchableOpacity
-            style={styles.newBlackoutButton}
-            onPress={() => {
-              setNewStartTime('22:00');
-              setNewEndTime('06:00');
-              setNewDaysOfWeek([0, 1, 2, 3, 4, 5, 6]);
-              setIsAddingBlackout(true);
-            }}
-            activeOpacity={0.7}
-          >
-            <Ionicons name="add" size={16} color={colors.textOnPrimary} />
-            <Text style={styles.newBlackoutButtonText}>+ Nova Janela</Text>
-          </TouchableOpacity>
+        <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 6 }}>
+          <Ionicons name="shield-checkmark-outline" size={20} color={colors.accentGold} style={{ marginRight: 6 }} />
+          <Text style={styles.cardTitle}>Janelas de Bloqueio</Text>
         </View>
+        <Text style={styles.cardDesc}>
+          Horários e dias onde o rastreamento é pausado para preservar sua privacidade (ex: uso pessoal).
+        </Text>
+        <TouchableOpacity
+          style={[styles.newBlackoutButton, { alignSelf: 'flex-start', marginTop: 12, marginBottom: 12 }]}
+          onPress={() => {
+            setNewStartTime('22:00');
+            setNewEndTime('06:00');
+            setNewDaysOfWeek([0, 1, 2, 3, 4, 5, 6]);
+            setIsAddingBlackout(true);
+          }}
+          activeOpacity={0.7}
+          accessibilityLabel={blackouts.length === 0 ? 'Nova janela de bloqueio' : 'Adicionar janela de bloqueio'}
+        >
+          <Ionicons name="add" size={16} color={colors.textOnPrimary} />
+          {blackouts.length === 0 && <Text style={styles.newBlackoutButtonText}>Nova Janela</Text>}
+        </TouchableOpacity>
 
         {blackouts.length === 0 ? (
           <View style={styles.emptyBlackouts}>

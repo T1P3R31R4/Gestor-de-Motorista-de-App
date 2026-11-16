@@ -13,6 +13,8 @@ import {
 import { lastKmForUnknownHistory } from '@/utils/maintenanceForecast';
 import { type TrackedRoutePoint } from '@/utils/trackingRoute';
 import { mergeGpsRoute } from '@/utils/gpsTrackEngine';
+import { assessAutomaticTripStop } from '@/utils/automaticTripRules';
+import type { VehicleActivityEvent } from '@/utils/activityRecognitionRules';
 import { lifecycleForStatusChange, type CaptureMode, type SessionKind, type LifecycleState } from '@/utils/trackingSession';
 import * as SQLite from 'expo-sqlite';
 import { getDatabase } from './connection';
@@ -755,6 +757,58 @@ export async function updateShiftStatus(
   );
 }
 
+/**
+ * Finalização transacional e idempotente de uma viagem AUTOMÁTICA.
+ * Um callback GPS e uma ação de notificação podem concorrer: somente a
+ * primeira transição recording -> pending_review vence.
+ * O ajuste da deriva acontece na mesma transação que grava o fim da viagem.
+ */
+export async function finalizeAutomaticShiftIfRecording(
+  shiftId: number,
+  nowMs: number,
+  options: { force?: boolean; activityEvents?: VehicleActivityEvent[] } = {},
+): Promise<boolean> {
+  const db = await getDb();
+  let finalized = false;
+  await db.withExclusiveTransactionAsync(async (txn) => {
+    const row = await txn.getFirstAsync<{
+      id: number;
+      start_time: string;
+      route_polyline: string | null;
+    }>(
+      `SELECT id, start_time, route_polyline FROM shifts
+       WHERE id = ? AND capture_mode = 'automatic' AND session_kind = 'trip'
+         AND lifecycle_state = 'recording' AND end_time IS NULL`,
+      [shiftId],
+    );
+    if (!row) return;
+    let points: TrackedRoutePoint[] = [];
+    try {
+      const raw = JSON.parse(row.route_polyline || '[]');
+      if (Array.isArray(raw)) points = raw as TrackedRoutePoint[];
+    } catch { /* Rota antiga inválida: não inventar coordenadas. */ }
+    const assessment = assessAutomaticTripStop(points, nowMs, options.activityEvents || []);
+    if (!options.force && !assessment.shouldFinish) return;
+    const safeStart = Date.parse(row.start_time);
+    const endTimestamp = assessment.stationaryGpsConfirmed && assessment.arrivalAt !== null
+      ? assessment.arrivalAt
+      : options.force ? nowMs : (assessment.arrivalAt ?? nowMs);
+    const finalEndTime = new Date(Math.max(
+      Number.isFinite(safeStart) ? safeStart : 0,
+      Math.min(nowMs, endTimestamp),
+    )).toISOString();
+    const result = await txn.runAsync(
+      `UPDATE shifts SET route_polyline = ?, end_time = ?, status = 'pending',
+       lifecycle_state = 'pending_review'
+       WHERE id = ? AND capture_mode = 'automatic' AND lifecycle_state = 'recording'
+         AND end_time IS NULL`,
+      [JSON.stringify(assessment.routeOnFinish), finalEndTime, shiftId],
+    );
+    finalized = result.changes === 1;
+  });
+  return finalized;
+}
+
 export async function getPendingShifts(): Promise<ShiftRow[]> {
   const db = await getDb();
   return db.getAllAsync<ShiftRow>(
@@ -902,6 +956,15 @@ export async function setGhostActiveShiftId(shiftId: number | null): Promise<voi
       [String(shiftId)]
     );
   }
+}
+
+/** Não apaga um novo deslocamento caso a viagem antiga termine em paralelo. */
+export async function clearGhostActiveShiftIdIfMatches(shiftId: number): Promise<void> {
+  const db = await getDb();
+  await db.runAsync(
+    "DELETE FROM settings WHERE key = 'ghost_active_shift_id' AND value = ?",
+    [String(shiftId)],
+  );
 }
 
 export async function getOpenShiftId(veiculoId?: number, kind: 'trip' | 'work_shift' = 'work_shift'): Promise<number | null> {

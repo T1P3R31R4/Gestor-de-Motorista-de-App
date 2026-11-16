@@ -2,9 +2,10 @@ import { colors } from '@/constants/AppColors';
 import { getPendingShiftsCount } from '@/database/services';
 import { logger } from '@/utils/logger';
 import { Ionicons } from '@expo/vector-icons';
+import * as Notifications from 'expo-notifications';
 import { useFocusEffect } from 'expo-router';
-import React, { useCallback, useState } from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { useCallback, useEffect, useState } from 'react';
+import { AppState, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import ClassifyPendingShiftModal from './ClassifyPendingShiftModal';
 
 export interface PendingShiftsAlertProps {
@@ -30,6 +31,30 @@ export default function PendingShiftsAlert({ onUpdated, style }: PendingShiftsAl
       checkPending();
     }, [checkPending])
   );
+
+  // O listener de foco não é suficiente quando a notificação chega com a
+  // tela bloqueada. A volta ao primeiro plano sempre recarrega o SQLite.
+  useEffect(() => {
+    const received = Notifications.addNotificationReceivedListener((notification) => {
+      if (notification.request.content.data?.type === 'ghost_trip_pending') void checkPending();
+    });
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void checkPending();
+    });
+    return () => { subscription.remove(); received.remove(); };
+  }, [checkPending]);
+
+  // A notificação de viagem encerrada abre a revisão (não a viagem manual).
+  useEffect(() => {
+    if (pendingCount <= 0) return;
+    void Notifications.getLastNotificationResponseAsync().then(async (response) => {
+      if (response?.actionIdentifier === Notifications.DEFAULT_ACTION_IDENTIFIER &&
+          response.notification.request.content.data?.screen === 'pending-shifts') {
+        setModalVisible(true);
+        await Notifications.clearLastNotificationResponseAsync().catch(() => {});
+      }
+    }).catch(() => {});
+  }, [pendingCount]);
 
   const handleClassified = () => {
     checkPending();

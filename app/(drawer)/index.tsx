@@ -18,12 +18,14 @@ import { calculateDistanceKm, locationTrackingService, LocationPoint } from '@/u
 import { logger } from '@/utils/logger';
 import { computeMaintenanceForecast } from '@/utils/maintenanceForecast';
 import { requestCascadingTrackingPermissions } from '@/utils/trackingPermissions';
-import { startManualBackgroundTrackingService, stopManualBackgroundTrackingService, syncGhostTrackingState } from '@/utils/backgroundTracking';
+import { finishAutomaticTrip, startManualBackgroundTrackingService, stopManualBackgroundTrackingService, syncGhostTrackingState } from '@/utils/backgroundTracking';
 import { Ionicons } from '@expo/vector-icons';
+import * as Notifications from 'expo-notifications';
 import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useRef, useState } from 'react';
 import {
   Alert,
+  AppState,
   Modal,
   ScrollView,
   StatusBar,
@@ -55,6 +57,21 @@ function DashboardPasseio() {
   // Rastreamento Manual em Primeiro Plano (Passeio)
   const { isTracking, distanceKm, startKm: trackingStartKm, startTracking, stopTracking } = useLocationTracking();
   const [activeShiftPasseioId, setActiveShiftPasseioId] = useState<number | null>(null);
+  const [automaticShiftId, setAutomaticShiftId] = useState<number | null>(null);
+  const [pendingRefreshKey, setPendingRefreshKey] = useState(0);
+  const refreshAutomaticTrip = useCallback(async () => {
+    const active = await getGhostActiveShiftId().catch(() => null);
+    setAutomaticShiftId(active);
+  }, []);
+  React.useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void refreshAutomaticTrip();
+    });
+    const received = Notifications.addNotificationReceivedListener((notification) => {
+      if (notification.request.content.data?.type === 'ghost_trip_pending') void refreshAutomaticTrip();
+    });
+    return () => { subscription.remove(); received.remove(); };
+  }, [refreshAutomaticTrip]);
   const [startModalVisible, setStartModalVisible] = useState(false);
   const [kmConfirmInput, setKmConfirmInput] = useState('');
   const [summaryModalVisible, setSummaryModalVisible] = useState(false);
@@ -68,6 +85,7 @@ function DashboardPasseio() {
   useFocusEffect(
     useCallback(() => {
       void atualizarDados();
+      void refreshAutomaticTrip();
 
       // Só verifica retomada se o modal de finalização NÃO estiver aberto
       if (veiculoAtivo?.id && !summaryModalVisible && !isFinalizingRef.current) {
@@ -114,8 +132,33 @@ function DashboardPasseio() {
           setAlertasManutencao(proximas);
         })
         .catch(() => {});
-    }, [atualizarDados, dados.kmAtual, veiculoAtivo?.id, summaryModalVisible])
+    }, [atualizarDados, refreshAutomaticTrip, dados.kmAtual, veiculoAtivo?.id, summaryModalVisible])
   );
+
+  const handleFinishAutomaticTrip = () => {
+    if (!automaticShiftId) return;
+    const currentId = automaticShiftId;
+    Alert.alert(
+      'Finalizar deslocamento automático?',
+      'A viagem será salva como pendente para você conferir o veículo e a quilometragem.',
+      [
+        { text: 'Continuar gravando', style: 'cancel' },
+        { text: 'Finalizar', onPress: () => {
+          void (async () => {
+            try {
+              await finishAutomaticTrip(currentId, true);
+              await refreshAutomaticTrip();
+              setPendingRefreshKey((value) => value + 1);
+              await atualizarDados();
+            } catch (error) {
+              logger.error({ context: 'DashboardPasseio.finishAuto', message: 'Não foi possível finalizar viagem automática.', error });
+              Alert.alert('Erro', 'Não foi possível finalizar o deslocamento. Tente novamente.');
+            }
+          })();
+        } },
+      ],
+    );
+  };
 
   const handleIniciarDeslocamentoPrompt = () => {
     const currentKm = dados.kmAtual || veiculoAtivo?.km_atual || 0;
@@ -352,11 +395,22 @@ function DashboardPasseio() {
       </View>
 
       {/* Alerta de Deslocamentos Pendentes (Classificação) */}
-      <PendingShiftsAlert onUpdated={atualizarDados} />
+      <PendingShiftsAlert key={pendingRefreshKey} onUpdated={atualizarDados} />
 
       {/* Rastreamento Manual de Deslocamento (Passeio) */}
       <View style={stylesPasseio.tripCardContainer}>
-        {activeShiftPasseioId === null ? (
+        {automaticShiftId !== null ? (
+          <View style={stylesPasseio.activeTripCard}>
+            <Text style={stylesPasseio.recordingBadgeText}>DESLOCAMENTO AUTOMÁTICO EM ANDAMENTO</Text>
+            <Text style={[stylesPasseio.activeTripDesc, { marginVertical: 10 }]}>
+              O GPS está registrando seu trajeto. Você pode encerrar ao estacionar ou aguardar a finalização automática.
+            </Text>
+            <TouchableOpacity style={stylesPasseio.stopTripBtn} onPress={handleFinishAutomaticTrip}>
+              <Ionicons name="stop-circle-outline" size={24} color={colors.text} style={{ marginRight: 8 }} />
+              <Text style={stylesPasseio.stopTripBtnText}>FINALIZAR AUTOMÁTICO</Text>
+            </TouchableOpacity>
+          </View>
+        ) : activeShiftPasseioId === null ? (
           <TouchableOpacity
             style={stylesPasseio.startTripBtn}
             onPress={handleIniciarDeslocamentoPrompt}

@@ -3,10 +3,10 @@ import '@/utils/backgroundTracking';
 
 import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native';
 import * as Notifications from 'expo-notifications';
-import { Stack } from 'expo-router';
+import { Stack, router } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { Image, Platform, StyleSheet, View } from 'react-native';
+import { AppState, Image, Platform, StyleSheet, View } from 'react-native';
 import 'react-native-reanimated';
 
 import { colors } from '@/constants/AppColors';
@@ -20,6 +20,7 @@ import {
   setupNotificationCategories,
   setupNotificationResponseListener,
   syncGhostTrackingState,
+  reconcileAutomaticTripOnForeground,
 } from '@/utils/backgroundTracking';
 import OnboardingScreen from './onboarding';
 
@@ -166,6 +167,36 @@ export default function RootLayout() {
       cleanup();
     };
   }, []);
+
+  // O Android pode deixar de entregar fixes enquanto o carro está parado.
+  // Reconciliar a viagem AO RETORNAR ao app, sem reiniciar o serviço GPS.
+  useEffect(() => {
+    if (!dbReady || onboardingComplete !== true) return;
+    const check = () => {
+      void reconcileAutomaticTripOnForeground().catch((error) => {
+        logger.warn({ context: 'RootLayout.reconcile', message: 'Viagem permanecerá aberta para nova verificação.', error });
+      });
+    };
+    check();
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') check();
+    });
+    return () => subscription.remove();
+  }, [dbReady, onboardingComplete]);
+
+  // Abrir a notificação de pendência leva ao painel onde a classificação está.
+  useEffect(() => {
+    if (!dbReady || onboardingComplete !== true) return;
+    const openIfPending = (response: Notifications.NotificationResponse | null) => {
+      if (response?.actionIdentifier === Notifications.DEFAULT_ACTION_IDENTIFIER &&
+          response.notification.request.content.data?.screen === 'pending-shifts') {
+        router.replace('/');
+      }
+    };
+    const subscription = Notifications.addNotificationResponseReceivedListener(openIfPending);
+    void Notifications.getLastNotificationResponseAsync().then(openIfPending).catch(() => {});
+    return () => subscription.remove();
+  }, [dbReady, onboardingComplete]);
 
   const handleOnboardingComplete = useCallback(() => {
     setOnboardingComplete(true);

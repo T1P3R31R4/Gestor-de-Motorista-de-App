@@ -1,5 +1,7 @@
 import {
   discardShift,
+  clearGhostActiveShiftIdIfMatches,
+  finalizeAutomaticShiftIfRecording,
   getGhostActiveShiftId,
   getManualActiveShiftId,
   getAllSettings,
@@ -14,7 +16,6 @@ import {
   setManualActiveShiftId,
   saveSetting,
   updateShiftRoute,
-  updateShiftStatus,
 } from '@/database/services';
 import { isBlackoutActive } from '@/utils/blackoutRules';
 import { calculateDistanceKm } from '@/utils/distance';
@@ -29,7 +30,9 @@ import * as Notifications from 'expo-notifications';
 import * as TaskManager from 'expo-task-manager';
 import { Platform } from 'react-native';
 import { ensureTrackingSchemaReady } from '@/database/initialize';
-import { syncActivityRecognition } from '@/utils/activityRecognition';
+import { getActivityRecognitionDiagnostic, syncActivityRecognition } from '@/utils/activityRecognition';
+import { assessAutomaticTripStop, hasRecentVehicleEntry } from '@/utils/automaticTripRules';
+import { clearTripNotices, showTripNotice } from '@/utils/tripNotifications';
 
 export const GHOST_LOCATION_TASK = 'GHOST_LOCATION_TASK';
 
@@ -124,57 +127,32 @@ export function setupNotificationResponseListener(): () => void {
 
       if (actionId === ACTION_DISCARD_TRIP) {
         if (shiftId) {
-          await discardShift(shiftId);
+          const shift = await getShiftById(shiftId);
+          if (shift?.capture_mode === 'automatic' && shift.lifecycle_state === 'recording') {
+            await discardShift(shiftId);
+            await clearGhostActiveShiftIdIfMatches(shiftId);
+            await pauseGhostTracking(2 * 60 * 60 * 1000);
+          }
+          await clearTripNotices(shiftId);
         }
-        await setGhostActiveShiftId(null);
-        await pauseGhostTracking(2 * 60 * 60 * 1000); // Pausa detecção por 2 horas
         await Notifications.dismissNotificationAsync(response.notification.request.identifier).catch(() => {});
-        logger.info({
-          context: 'backgroundTracking.action',
-          message: `Deslocamento #${shiftId} descartado e detecção pausada por 2h.`,
-        });
       } else if (actionId === ACTION_REGISTER_TRIP) {
+        if (!shiftId) return;
+        const shift = await getShiftById(shiftId);
         await Notifications.dismissNotificationAsync(response.notification.request.identifier).catch(() => {});
-        await Notifications.scheduleNotificationAsync({
-          content: {
-            title: 'Deslocamento em andamento...',
-            body: 'Gravando rota em segundo plano.',
-            categoryIdentifier: CATEGORY_ACTIVE_TRIP,
-            data: {
-              shiftId,
-              type: 'ghost_trip_active',
-            },
-          },
-          trigger: Platform.OS === 'android' ? { channelId: 'tracking-reminders' } : null,
-        });
-        logger.info({
-          context: 'backgroundTracking.action',
-          message: `Deslocamento #${shiftId} confirmado para gravação contínua.`,
-        });
-      } else if (actionId === ACTION_FINISH_TRIP) {
-        if (shiftId) {
-          await updateShiftStatus(shiftId, 'pending', {
-            endTime: new Date().toISOString(),
-          });
+        if (shift?.capture_mode === 'automatic' && shift.lifecycle_state === 'recording') {
+          await showTripNotice(shiftId, 'ghost_trip_active');
+        } else if (shift?.lifecycle_state === 'pending_review') {
+          await showTripNotice(shiftId, 'ghost_trip_pending');
         }
-        await setGhostActiveShiftId(null);
+      } else if (actionId === ACTION_FINISH_TRIP) {
+        if (!shiftId) return;
+        await finishAutomaticTrip(shiftId, true);
         await Notifications.dismissNotificationAsync(response.notification.request.identifier).catch(() => {});
-        await Notifications.scheduleNotificationAsync({
-          content: {
-            title: 'Viagem finalizada',
-            body: 'Toque para classificar seu deslocamento.',
-            data: {
-              screen: 'pending-shifts',
-              shiftId,
-            },
-            sound: true,
-          },
-          trigger: Platform.OS === 'android' ? { channelId: 'tracking-reminders' } : null,
-        });
-        logger.info({
-          context: 'backgroundTracking.action',
-          message: `Deslocamento #${shiftId} finalizado manualmente.`,
-        });
+      } else if (actionId === Notifications.DEFAULT_ACTION_IDENTIFIER &&
+                 data?.type === 'ghost_trip_pending' && shiftId) {
+        // O dashboard recarrega pendências ao receber foco; não remove outros avisos.
+        await Notifications.dismissNotificationAsync(response.notification.request.identifier).catch(() => {});
       }
     } catch (err) {
       logger.error({
@@ -355,7 +333,11 @@ TaskManager.defineTask(GHOST_LOCATION_TASK, async ({ data, error }) => {
     const isPlausiblyMoving = speedKmH >= GHOST_MIN_SPEED_KMH && speedKmH <= GHOST_MAX_PLAUSIBLE_SPEED_KMH;
     const movingBatches = isPlausiblyMoving ? Math.min(recentMovingBatches + 1, GHOST_REQUIRED_MOVING_BATCHES) : 0;
     await saveSetting('ghost_moving_batches', String(movingBatches));
-    if (movingBatches >= GHOST_REQUIRED_MOVING_BATCHES) {
+    // IN_VEHICLE apenas reduz a latência de confirmação quando o próprio GPS
+    // já detectou velocidade veicular; sem evento, continuam dois lotes.
+    const hasVehicleSignal = hasRecentVehicleEntry(getActivityRecognitionDiagnostic().events, timestamp);
+    const requiredBatches = hasVehicleSignal ? 1 : GHOST_REQUIRED_MOVING_BATCHES;
+    if (movingBatches >= requiredBatches) {
       const effectiveSpeedKmH = speedKmH;
       try {
         const recovered = recoverPreTripStart(preTripBuffer, timestamp);
@@ -383,19 +365,9 @@ TaskManager.defineTask(GHOST_LOCATION_TASK, async ({ data, error }) => {
           leadTimeSeconds: Math.round(recovered.leadTimeSeconds),
         }));
 
-        // Dispara notificação com as ações [Registrar] / [Descartar]
-        await Notifications.scheduleNotificationAsync({
-          content: {
-            title: 'Deslocamento detectado',
-            body: 'Deseja registrar este deslocamento?',
-            categoryIdentifier: CATEGORY_DETECTED_TRIP,
-            data: {
-              shiftId: newShiftId,
-              type: 'ghost_trip_detected',
-            },
-            sound: true,
-          },
-          trigger: Platform.OS === 'android' ? { channelId: 'tracking-reminders' } : null,
+        // Substitui somente avisos interativos da viagem, sem apagar o serviço GPS.
+        await showTripNotice(newShiftId, 'ghost_trip_detected').catch((notifyError) => {
+          logger.warn({ context: 'GHOST_LOCATION_TASK.notify', message: 'Viagem registrada, mas aviso indisponível.', error: notifyError });
         });
 
         logger.info({
@@ -440,40 +412,57 @@ TaskManager.defineTask(GHOST_LOCATION_TASK, async ({ data, error }) => {
       }
       logger.info({ context: 'GHOST_LOCATION_TASK.accumulate', message: `GPS automático: lote=${autoPoints.length}, rota=${points.length}, shift #${activeShiftId}, lacunas=${coverage.gapCount}, baixa precisão=${lowAccuracyCount}.` });
 
-      // Inatividade: verifica se o último movimento significativo ocorreu há mais de 5 minutos
-      const lastMovingPoint = [...points].reverse().find((p) => (p.speed ?? 0) >= 3.0);
-      const lastMovementTime = lastMovingPoint ? lastMovingPoint.timestamp : points[0]?.timestamp ?? timestamp;
-
-      if (timestamp - lastMovementTime >= GHOST_INACTIVITY_THRESHOLD_MS && points.length > 5) {
-        // Encerra a viagem fantasma e solicita classificação
-        await updateShiftStatus(activeShiftId, 'pending', {
-          endTime: new Date().toISOString(),
-        });
-        await setGhostActiveShiftId(null);
-
-        await Notifications.scheduleNotificationAsync({
-          content: {
-            title: 'Viagem finalizada',
-            body: 'Toque para classificar seu deslocamento.',
-            data: {
-              screen: 'pending-shifts',
-              shiftId: activeShiftId,
-            },
-            sound: true,
-          },
-          trigger: Platform.OS === 'android' ? { channelId: 'tracking-reminders' } : null,
-        });
-
-        logger.info({
-          context: 'GHOST_LOCATION_TASK',
-          message: `Deslocamento fantasma #${activeShiftId} finalizado por inatividade de 5 min.`,
-        });
+      // A viagem continua gravando até uma PARADA CONFIRMADA. Oscilações
+      // posteriores serão removidas transacionalmente ao encerrar.
+      const events = getActivityRecognitionDiagnostic().events;
+      const stop = assessAutomaticTripStop(points, Date.now(), events);
+      if (stop.shouldFinish) {
+        await finishAutomaticTrip(activeShiftId);
       }
     } catch (err) {
       logger.error({ context: 'GHOST_LOCATION_TASK.accumulate', message: 'Erro ao acumular rota fantasma', error: err });
     }
   }
 });
+
+/** Finaliza uma única vez e reconcilia SQLite, identificador ativo e notificação. */
+export async function finishAutomaticTrip(shiftId: number, force = false): Promise<boolean> {
+  await ensureTrackingSchemaReady();
+  const events = getActivityRecognitionDiagnostic().events;
+  const now = Date.now();
+  const row = await getShiftById(shiftId);
+  let route: TrackedRoutePoint[] = [];
+  try {
+    const parsed = JSON.parse(row?.route_polyline || '[]');
+    if (Array.isArray(parsed)) route = parsed as TrackedRoutePoint[];
+  } catch { /* diagnósticos não interrompem a finalização */ }
+  const assessment = assessAutomaticTripStop(route, now, events);
+  const finished = await finalizeAutomaticShiftIfRecording(shiftId, now, {
+    force, activityEvents: events,
+  });
+  if (!finished) return false;
+  await saveSetting('ghost_stop_last', JSON.stringify({
+    shiftId, recordedAt: now, reason: force ? 'user' : 'inactivity',
+    idleMs: assessment.idleMs, trimmedFixes: assessment.trimmedFixes,
+    stationaryGpsConfirmed: assessment.stationaryGpsConfirmed,
+    stationaryActivityConfirmed: assessment.stationaryActivityConfirmed,
+  })).catch(() => {});
+  await clearGhostActiveShiftIdIfMatches(shiftId);
+  await showTripNotice(shiftId, 'ghost_trip_pending').catch((error) => {
+    logger.warn({ context: 'finishAutomaticTrip.notify', message: 'Viagem salva; falhou notificação.', error });
+  });
+  logger.info({ context: 'finishAutomaticTrip', message: `Deslocamento automático #${shiftId} finalizado (${force ? 'usuário' : 'repouso confirmado'}).` });
+  return true;
+}
+
+/** Reconciliar ao retornar ao primeiro plano cobre períodos sem callbacks GPS. */
+export async function reconcileAutomaticTripOnForeground(): Promise<boolean> {
+  if (Platform.OS !== 'android') return false;
+  await ensureTrackingSchemaReady();
+  const activeShiftId = await getGhostActiveShiftId().catch(() => null);
+  if (!activeShiftId) return false;
+  return finishAutomaticTrip(activeShiftId);
+}
 
 // =============================================================================
 // SERVIÇOS DE CONTROLE DO RASTREAMENTO FANTASMA
