@@ -5,6 +5,7 @@ import { PLATAFORMAS_TRABALHO } from '@/constants/workPlatforms';
 import { useData } from '@/contexts/DataContext';
 import {
   createVehicle,
+  removeGarageVehicle,
   updateVehicle,
   VehicleRow,
 } from '@/database/services';
@@ -69,7 +70,7 @@ const FORM_INICIAL: FormState = {
   carFuel: 'Flex (Gasolina/Álcool)',
   kmAtual: '',
   consumoEstimado: '10',
-  workPlatforms: ['Uber', '99'],
+  workPlatforms: [],
 };
 
 function parsePlatforms(raw: string | null | undefined): string[] {
@@ -104,6 +105,21 @@ export default function GaragemScreen() {
     setToastType(type);
     setToastVisible(true);
   }, []);
+
+  const confirmRemove = (vehicle: VehicleRow) => {
+    const name = vehicle.car_model || vehicle.car_plate || `Veículo #${vehicle.id}`;
+    Alert.alert('Excluir veículo da garagem?', `${name} sairá da lista de veículos disponíveis. As viagens e os lançamentos anteriores serão preservados.`, [
+      { text: 'Cancelar', style: 'cancel' },
+      { text: 'Excluir', style: 'destructive', onPress: async () => {
+        try {
+          await removeGarageVehicle(vehicle.id);
+          await atualizarDados();
+        } catch (error) {
+          Alert.alert('Exclusão indisponível', error instanceof Error ? error.message : 'Tente novamente.');
+        }
+      } },
+    ]);
+  };
 
   // FIPE API State
   const [marcas, setMarcas] = useState<FipeItem[]>([]);
@@ -242,7 +258,7 @@ export default function GaragemScreen() {
       carFuel: v.car_fuel ?? 'Flex (Gasolina/Álcool)',
       kmAtual: v.km_atual > 0 ? maskMileage(String(v.km_atual)) : '',
       consumoEstimado: v.consumo_estimado ? String(v.consumo_estimado) : '10',
-      workPlatforms: plats.length > 0 ? plats : ['Uber', '99'],
+      workPlatforms: plats,
     });
     // Ao editar, mantém o modelo existente no modo manual com opção de alternar para catálogo
     setModoManualVeiculo(true);
@@ -294,14 +310,6 @@ export default function GaragemScreen() {
 
     if (!form.carFuel) {
       Alert.alert('Atenção', 'Selecione o combustível.');
-      return;
-    }
-
-    if (form.carFunction === 'trabalho' && form.workPlatforms.length === 0) {
-      Alert.alert(
-        'Plataformas de Trabalho',
-        'Selecione ao menos uma plataforma de trabalho (ex: Uber, 99, Shopee SPX ou Particulares).'
-      );
       return;
     }
 
@@ -415,6 +423,10 @@ export default function GaragemScreen() {
                   <TouchableOpacity style={styles.editBtn} onPress={() => abrirModalEditar(v)} activeOpacity={0.7}>
                     <Ionicons name="pencil-outline" size={18} color={colors.textSecondary} />
                   </TouchableOpacity>
+                  <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Excluir ${label} da garagem`}
+                    style={styles.editBtn} onPress={() => confirmRemove(v)}>
+                    <Ionicons name="trash-outline" size={18} color={colors.danger} />
+                  </TouchableOpacity>
                 </View>
               </View>
 
@@ -491,7 +503,7 @@ export default function GaragemScreen() {
                       <Text style={styles.sectionHeaderTitle}>Plataformas de Trabalho</Text>
                     </View>
                     <Text style={styles.sectionHeaderSubtitle}>
-                      Selecione onde você opera com este veículo:
+                      Se quiser, selecione onde você opera com este veículo.
                     </Text>
 
                     {PLATAFORMAS_TRABALHO.map((cat) => (

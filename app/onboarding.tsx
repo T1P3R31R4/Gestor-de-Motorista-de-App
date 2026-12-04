@@ -185,13 +185,6 @@ export default function OnboardingScreen({ onComplete }: OnboardingProps) {
       }
     }
 
-    if (currentStepId === 'platforms') {
-      if (plataformasSelecionadas.length === 0) {
-        Alert.alert('Atenção', 'Selecione pelo menos uma plataforma ou escolha a opção "Particulares".');
-        return;
-      }
-    }
-
     setStepIndex((s) => Math.min(s + 1, TOTAL_STEPS - 1));
   };
 
@@ -436,7 +429,7 @@ export default function OnboardingScreen({ onComplete }: OnboardingProps) {
         {currentStepId === 'platforms' && (
           <View>
             <Text style={styles.title}>Onde você roda?</Text>
-            <Text style={styles.subtitle}>Selecione todas as plataformas e modalidades que você faz com este veículo.</Text>
+            <Text style={styles.subtitle}>Se quiser, selecione as plataformas e modalidades que utiliza. Você poderá ajustar suas atividades depois em Minha Conta.</Text>
 
             {PLATAFORMAS_TRABALHO.map((grupo) => (
               <View key={grupo.categoria} style={styles.platformGroup}>

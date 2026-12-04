@@ -972,7 +972,18 @@ function DashboardTrabalho() {
 export default function HomeScreen() {
   const { veiculoAtivo } = useData();
 
-  if (veiculoAtivo?.car_function === 'passeio') {
+  const router = useRouter();
+  if (!veiculoAtivo) {
+    return (
+      <View style={styles.container}>
+        <Text style={styles.subGreeting}>Selecione ou cadastre um veículo na garagem.</Text>
+        <TouchableOpacity style={[styles.actionButton, styles.actionPrimary]} onPress={() => router.push('/veiculo')}>
+          <Text style={styles.actionButtonText}>Abrir garagem</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
+  if (veiculoAtivo.car_function === 'passeio') {
     return <DashboardPasseio />;
   }
   return <DashboardTrabalho />;

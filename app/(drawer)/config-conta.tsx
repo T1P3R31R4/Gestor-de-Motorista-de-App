@@ -1,3 +1,5 @@
+import { hasProfessionalVehicle } from '@/utils/workActivities';
+import WorkActivitiesCard from '@/components/WorkActivitiesCard';
 import { colors } from '@/constants/AppColors';
 import { useData } from '@/contexts/DataContext';
 import { getAllSettings } from '@/database/services';
@@ -21,7 +23,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 export default function ConfigContaScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { dados, salvarConfiguracoes } = useData();
+  const { dados, listaVeiculos, salvarConfiguracoes } = useData();
 
   const [nome, setNome] = useState('');
   const [loading, setLoading] = useState(true);
@@ -106,6 +108,8 @@ export default function ConfigContaScreen() {
           />
         </View>
 
+        {hasProfessionalVehicle(listaVeiculos) && <WorkActivitiesCard />}
+
         {/* Card E-mail (Placeholder / Futuro) */}
         <View style={[styles.card, styles.disabledCard]}>
           <View style={styles.cardHeaderRowSpace}>
@@ -155,7 +159,7 @@ export default function ConfigContaScreen() {
           activeOpacity={0.8}
         >
           <Text style={styles.saveButtonText}>
-            {salvando ? 'SALVANDO...' : 'SALVAR ALTERAÇÕES'}
+            {salvando ? 'SALVANDO...' : 'SALVAR NOME'}
           </Text>
         </TouchableOpacity>
       </ScrollView>
