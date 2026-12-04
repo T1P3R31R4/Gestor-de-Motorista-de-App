@@ -1,11 +1,12 @@
-export const BACKUP_VERSION = 6;
-export const SUPPORTED_BACKUP_VERSIONS = [4, 5, 6];
+export const BACKUP_VERSION = 7;
+export const SUPPORTED_BACKUP_VERSIONS = [4, 5, 6, 7];
 
 export const TABLE_NAMES = [
   'db_version',
   'settings',
   'vehicles',
   'shifts',
+  'trip_gps_retention',
   'rides',
   'fuel_logs',
   'expenses',
@@ -20,6 +21,7 @@ const REQUIRED_COLUMNS: Record<TableName, string[]> = {
   settings: ['key', 'value'],
   vehicles: ['id', 'vehicle_type', 'car_function', 'km_atual'],
   shifts: ['id', 'start_time', 'start_km'],
+  trip_gps_retention: ['shift_id', 'classified_at', 'raw_expires_at', 'route_expires_at'],
   rides: ['id', 'shift_id', 'platform', 'amount', 'timestamp'],
   fuel_logs: ['id', 'date', 'current_km', 'liters', 'total_paid', 'price_per_liter'],
   expenses: ['id', 'category', 'amount', 'date'],
@@ -66,6 +68,10 @@ export function validateBackupOrThrow(parsed: unknown): DatabaseBackup {
   // Compatibilidade com backups de versão anterior (ex: v4 ou v5) que não tinham a tabela vehicles
   if (version < 6 && !Array.isArray(tables.vehicles)) {
     tables.vehicles = [];
+  }
+
+  if (version < 7 && !Array.isArray(tables.trip_gps_retention)) {
+    tables.trip_gps_retention = [];
   }
 
   const normalizedTables: Record<string, unknown[]> = {};

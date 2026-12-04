@@ -1,6 +1,7 @@
 import { logger } from '@/utils/logger';
 import * as SQLite from 'expo-sqlite';
 import { getDatabase } from './connection';
+import { migrateTripRetentionV10 } from './tripRetention';
 
 async function ensureColumnExists(
   db: SQLite.SQLiteDatabase,
@@ -42,10 +43,11 @@ export async function ensureTrackingSchemaReady(): Promise<void> {
   const db = await getDatabase();
   try {
     const row = await db.getFirstAsync<{ version: number }>('SELECT version FROM db_version WHERE id = 1');
-    if ((row?.version ?? 0) >= 9) {
+    if ((row?.version ?? 0) >= 10) {
       // Garante que um db_version restaurado ou inconsistente não esconda
       // colunas faltantes após uma importação/interrupção.
       await db.getFirstAsync('SELECT capture_mode, session_kind, lifecycle_state, deleted_at, trash_expires_at FROM shifts LIMIT 1');
+      await db.getFirstAsync('SELECT shift_id FROM trip_gps_retention LIMIT 1');
       trackingSchemaReady = true;
       return;
     }
@@ -325,6 +327,10 @@ export async function initializeDatabase() {
   await migrateToV9(db, currentVersion);
   currentVersion = Math.max(currentVersion, 9);
 
+  // V10: prepara retenção sem apagar informações GPS nesta atualização.
+  await migrateTripRetentionV10(db, currentVersion);
+  currentVersion = Math.max(currentVersion, 10);
+
   logger.info({ context: 'Database.initialize', message: 'Banco de dados pronto e verificado.' });
 }
 
@@ -524,4 +530,5 @@ export async function reconcileTrackingSessionsAfterBackupRestore(): Promise<voi
   await migrateToV7(db, 6);
   await migrateToV8(db, 7);
   await migrateToV9(db, 8);
+  await migrateTripRetentionV10(db, 9);
 }

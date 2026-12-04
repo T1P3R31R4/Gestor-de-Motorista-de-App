@@ -19,6 +19,7 @@ import { trashEligibility, trashPeriod, restorationState } from '@/utils/tripTra
 import { lifecycleForStatusChange, type CaptureMode, type SessionKind, type LifecycleState } from '@/utils/trackingSession';
 import * as SQLite from 'expo-sqlite';
 import { getDatabase } from './connection';
+import { registerCompletedTripRetention } from './tripRetention';
 
 // =============================================================================
 // TIPOS
@@ -931,6 +932,7 @@ export async function classifyPendingShift(
   if (classificationChanges !== 1) {
     throw new Error('Esta viagem não está encerrada e pendente de classificação. Atualize a lista.');
   }
+  await registerCompletedTripRetention(shiftId);
   await bumpVehicleOdometer(data.veiculoId, data.endKm);
 }
 
@@ -1007,6 +1009,7 @@ export async function deleteTripPermanently(shiftId: number): Promise<void> {
     }
     const links = await txn.getFirstAsync<{ total: number }>('SELECT COUNT(*) AS total FROM rides WHERE shift_id = ?', [shiftId]);
     if ((links?.total ?? 0) > 0) throw new Error('A viagem possui receitas vinculadas.');
+    await txn.runAsync("DELETE FROM trip_gps_retention WHERE shift_id = ?", [shiftId]);
     const result = await txn.runAsync(
       "DELETE FROM shifts WHERE id = ? AND lifecycle_state = 'discarded' AND deleted_at IS NOT NULL", [shiftId]
     );
@@ -1029,6 +1032,7 @@ export async function purgeExpiredTripTrash(): Promise<number> {
        ORDER BY s.trash_expires_at ASC LIMIT 50`, [now]
     );
     for (const row of expired) {
+      await txn.runAsync("DELETE FROM trip_gps_retention WHERE shift_id = ?", [row.id]);
       const result = await txn.runAsync(
         "DELETE FROM shifts WHERE id = ? AND lifecycle_state = 'discarded' AND trash_expires_at <= ?", [row.id, now]
       );
@@ -1268,6 +1272,8 @@ export async function closeShiftWithRides(
     await db.execAsync('ROLLBACK;');
     throw error;
   }
+  // Nova classificação profissional: as receitas e o hodômetro permanecem separados.
+  await registerCompletedTripRetention(shiftId);
 }
 
 export async function completePasseioShift(
@@ -1296,6 +1302,7 @@ export async function completePasseioShift(
   if (shift?.veiculo_id) {
     await bumpVehicleOdometer(shift.veiculo_id, endKm);
   }
+  await registerCompletedTripRetention(shiftId);
 }
 
 // =============================================================================
@@ -2102,6 +2109,7 @@ export async function resetFinancialData(): Promise<void> {
   await db.execAsync('BEGIN TRANSACTION;');
   try {
     await db.execAsync(`
+      DELETE FROM trip_gps_retention;
       DELETE FROM rides;
       DELETE FROM shifts;
       DELETE FROM fuel_logs;
@@ -2127,6 +2135,7 @@ export async function resetFullDatabase(options?: { seedMocks?: boolean }): Prom
   await db.execAsync('BEGIN TRANSACTION;');
   try {
     await db.execAsync(`
+      DELETE FROM trip_gps_retention;
       DELETE FROM rides;
       DELETE FROM shifts;
       DELETE FROM fuel_logs;
@@ -2138,7 +2147,7 @@ export async function resetFullDatabase(options?: { seedMocks?: boolean }): Prom
       DELETE FROM db_version;
     `);
     await db.execAsync(`
-      INSERT OR REPLACE INTO db_version (id, version) VALUES (1, 8);
+      INSERT OR REPLACE INTO db_version (id, version) VALUES (1, 10);
       INSERT OR IGNORE INTO settings (key, value) VALUES ('meta_mensal', '4000');
       INSERT OR IGNORE INTO settings (key, value) VALUES ('consumo_estimado', '10.0');
       INSERT OR IGNORE INTO settings (key, value) VALUES ('custo_previsto', '0.30');
@@ -2226,6 +2235,7 @@ export async function importDatabaseBackup(backupJson: string): Promise<void> {
 
   // Ordem reversa para evitar quebra de foreign keys ao deletar
   const DELETE_ORDER = [
+    'trip_gps_retention',
     'rides',
     'shifts',
     'fuel_logs',
@@ -2243,6 +2253,7 @@ export async function importDatabaseBackup(backupJson: string): Promise<void> {
     'settings',
     'vehicles',
     'shifts',
+    'trip_gps_retention',
     'rides',
     'fuel_logs',
     'expenses',
