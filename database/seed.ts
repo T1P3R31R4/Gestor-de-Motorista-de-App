@@ -3,12 +3,6 @@ import { getDatabase } from './connection';
 import { generateMockBackup } from './mockSeedGenerator';
 import { importDatabaseBackup } from './services';
 
-/**
- * Semeia o banco de dados com a simulação completa de 3 veículos e 6 meses de histórico:
- * 1. Carro Elétrico de Passeio (BYD Dolphin Plus)
- * 2. Carro a Gasolina de Trabalho (Chevrolet Onix Plus com Uber, 99 e SPX)
- * 3. Motocicleta de Passeio (Honda CB 500F)
- */
 export async function seedThreeVehiclesSixMonths(): Promise<void> {
   try {
     logger.info({ context: 'Database.seedThreeVehiclesSixMonths', message: 'Iniciando seed de 3 veículos e 6 meses.' });
