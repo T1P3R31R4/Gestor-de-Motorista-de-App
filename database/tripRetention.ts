@@ -1,6 +1,9 @@
 import type * as SQLite from 'expo-sqlite';
 import { getDatabase } from './connection';
-import { stripRawRouteFields, tripRetentionDeadlines } from '@/utils/tripRetentionRules';
+import {
+  stripRawRouteFields, tripRetentionDeadlines, isValidTripRetentionPreferences,
+  parseTripRetentionPreferences, type TripRetentionPreferences,
+} from '@/utils/tripRetentionRules';
 
 export interface TripRetentionPreview {
   archivedTrips: number;
@@ -47,6 +50,25 @@ export async function migrateTripRetentionV10(db: SQLite.SQLiteDatabase, version
   });
 }
 
+/** Preferências locais; alterá-las afeta APENAS futuras classificações. */
+export async function getTripRetentionPreferences(): Promise<TripRetentionPreferences> {
+  const db = await getDatabase();
+  const rows = await db.getAllAsync<{ key: string; value: string }>(
+    "SELECT key, value FROM settings WHERE key IN ('gps_raw_retention_days', 'gps_route_retention_months')"
+  );
+  const options = Object.fromEntries(rows.map((row) => [row.key, row.value]));
+  return parseTripRetentionPreferences(options.gps_raw_retention_days, options.gps_route_retention_months);
+}
+
+export async function saveTripRetentionPreferences(preferences: TripRetentionPreferences): Promise<void> {
+  if (!isValidTripRetentionPreferences(preferences)) throw new Error('Prazo de retenção não permitido.');
+  const db = await getDatabase();
+  await db.withExclusiveTransactionAsync(async (txn) => {
+    await txn.runAsync("INSERT OR REPLACE INTO settings (key, value) VALUES ('gps_raw_retention_days', ?)", [String(preferences.rawDays)]);
+    await txn.runAsync("INSERT OR REPLACE INTO settings (key, value) VALUES ('gps_route_retention_months', ?)", [String(preferences.routeMonths)]);
+  });
+}
+
 /** Registra o marco de classificação. Chamadas repetidas não prorrogam prazos. */
 export async function registerCompletedTripRetention(shiftId: number): Promise<void> {
   const db = await getDatabase();
@@ -55,7 +77,8 @@ export async function registerCompletedTripRetention(shiftId: number): Promise<v
       AND lifecycle_state = 'completed' AND end_time IS NOT NULL`, [shiftId]);
   if (!row?.route_polyline) return;
   const now = new Date().toISOString();
-  const { rawExpiresAt, routeExpiresAt } = tripRetentionDeadlines(now);
+  const preferences = await getTripRetentionPreferences();
+  const { rawExpiresAt, routeExpiresAt } = tripRetentionDeadlines(now, preferences);
   await db.runAsync(`
     INSERT OR IGNORE INTO trip_gps_retention
       (shift_id, classified_at, raw_expires_at, route_expires_at, raw_gps_json, source_kind)
