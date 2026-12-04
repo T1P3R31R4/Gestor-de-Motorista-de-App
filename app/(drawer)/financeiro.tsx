@@ -1,3 +1,4 @@
+import { PendingChargeCost } from '@/components/PendingChargeCost';
 import RouteSummaryModal from '@/components/RouteSummaryModal';
 import { measuredRouteDistanceKm, readWorkShiftRoute, type RouteMapPoint } from '@/utils/trackingRoute';
 import MonthSelector from '@/components/MonthSelector';
@@ -26,13 +27,13 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 interface Turno { kind: string; type: 'RECEITA'; id: number; date: string; amount: number; description: string; details: string; }
 interface Despesa { type: 'DESPESA'; id: number; date: string; amount: number; description: string; details: string | null; is_personal: boolean; }
-interface Abastecimento { type: 'COMBUSTIVEL'; id: number; date: string; amount: number; description: string; details: string; }
+interface Abastecimento { price_pending: number; type: 'COMBUSTIVEL'; id: number; date: string; amount: number; description: string; details: string; }
 
 type Transacao = Turno | Despesa | Abastecimento;
 
 export default function FinanceiroScreen() {
   const insets = useSafeAreaInsets();
-  const { veiculoAtivo } = useData();
+  const { veiculoAtivo, atualizarDados } = useData();
   const [abaAtiva, setAbaAtiva] = useState<'extrato' | 'relatorios'>('extrato');
   const [transacoes, setTransacoes] = useState<Transacao[]>([]);
   const [route, setRoute] = useState<{ points: RouteMapPoint[]; distance: number; start: number; end: number | null } | null>(null);
@@ -172,10 +173,14 @@ export default function FinanceiroScreen() {
         details={item.details ?? 'Sem detalhes'}
         date={formatarData(item.date)}
         amount={item.amount}
+        amountPending={item.type === 'COMBUSTIVEL' && Boolean(item.price_pending)}
         amountColor={amountColor}
         sinal={sinal}
       />
     );
+    if (item.type === 'COMBUSTIVEL' && item.price_pending) {
+      return <View>{card}<PendingChargeCost id={-item.id} onSaved={async () => { await atualizarDados(); await carregarDados(); }} /></View>;
+    }
     if (item.type !== 'RECEITA' || item.kind !== 'work_shift') return card;
     return (
       <View>

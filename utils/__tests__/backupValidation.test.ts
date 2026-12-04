@@ -26,6 +26,7 @@ function createValidBackup(): DatabaseBackup {
       ],
       shifts: [{ id: 1, start_time: new Date().toISOString(), start_km: 1000, veiculo_id: 1 }],
       trip_gps_retention: [],
+      energy_logs: [],
       rides: [{ id: 1, shift_id: 1, platform: 'Uber', amount: 10, timestamp: new Date().toISOString() }],
       fuel_logs: [{ id: 1, date: new Date().toISOString(), current_km: 1010, liters: 10, total_paid: 50, price_per_liter: 5, veiculo_id: 1 }],
       expenses: [{ id: 1, category: 'Lavagem', amount: 25, date: new Date().toISOString(), veiculo_id: 1 }],

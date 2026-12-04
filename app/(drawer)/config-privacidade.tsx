@@ -80,10 +80,10 @@ export default function ConfigPrivacidadeScreen() {
   const askToPurge = () => {
     if (!mayPurge) return;
     Alert.alert('Revisar limpeza GPS',
-      `Dados brutos vencidos: ${preview?.rawDue ?? 0}\nTrajetos vencidos: ${preview?.routeDue ?? 0}\n\nA limpeza remove informações de localização permanentemente. Exporte um backup V7 para outro dispositivo ou nuvem antes de prosseguir.`, [
+      `Dados brutos vencidos: ${preview?.rawDue ?? 0}\nTrajetos vencidos: ${preview?.routeDue ?? 0}\n\nA limpeza remove informações de localização permanentemente. Exporte um backup V8 para outro dispositivo ou nuvem antes de prosseguir.`, [
         { text: 'Cancelar', style: 'cancel' },
         { text: 'Continuar', onPress: () => Alert.alert('Confirmação final',
-          'Você já salvou um backup V7 fora deste celular e deseja apagar permanentemente SOMENTE os dados GPS vencidos?', [
+          'Você já salvou um backup V8 fora deste celular e deseja apagar permanentemente SOMENTE os dados GPS vencidos?', [
             { text: 'Não, cancelar', style: 'cancel' },
             { text: 'Sim, limpar vencidos', style: 'destructive', onPress: () => { void confirmedPurge(); } },
           ]) },
@@ -151,7 +151,7 @@ export default function ConfigPrivacidadeScreen() {
           <Ionicons name="cloud-upload-outline" size={22} color={colors.warning} />
           <Text style={styles.cardTitle}>Proteção por backup</Text>
         </View>
-        <Text style={styles.desc}>Antes de qualquer limpeza, exporte e salve um backup V7 fora do celular. Backups externos existentes não são apagados pela política de retenção.</Text>
+        <Text style={styles.desc}>Antes de qualquer limpeza, exporte e salve um backup V8 fora do celular. Backups externos existentes não são apagados pela política de retenção.</Text>
         <TouchableOpacity style={styles.button} onPress={() => router.push('/(drawer)/config-dados')} disabled={purging}>
           <Ionicons name="cloud-outline" size={19} color={colors.primary} />
           <Text style={styles.buttonText}>Abrir Backup e Dados</Text>

@@ -12,6 +12,7 @@ interface TransactionCardProps {
   details: string;
   date: string;
   amount: number;
+  amountPending?: boolean;
   amountColor: string;
   sinal: '+' | '-';
   onDelete?: () => void;
@@ -27,6 +28,7 @@ export default function TransactionCard({
   date,
   amount,
   amountColor,
+  amountPending,
   sinal,
   onDelete,
   showBadge,
@@ -52,7 +54,7 @@ export default function TransactionCard({
         </View>
         <View style={styles.amountColumn}>
           <Text style={[styles.amountText, { color: amountColor }]}>
-            {sinal} R$ {amount.toFixed(2)}
+            {amountPending ? 'Pendente' : `${sinal} R$ ${amount.toFixed(2)}`}
           </Text>
           {onDelete && (
             <TouchableOpacity onPress={onDelete} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>

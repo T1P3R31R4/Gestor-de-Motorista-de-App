@@ -12,9 +12,9 @@ describe('Mock Backup Simulation', () => {
     const parsed = JSON.parse(content);
 
     const validated = validateBackupOrThrow(parsed);
-    // Este mock foi gerado na V6 e deve continuar importável na V7.
+    // Este mock foi gerado na V6 e deve continuar importável na V8.
     expect(parsed.version).toBe(6);
-    expect(BACKUP_VERSION).toBe(7);
+    expect(BACKUP_VERSION).toBe(8);
     expect(SUPPORTED_BACKUP_VERSIONS).toContain(parsed.version);
     expect(validated.version).toBe(6);
     expect(validated.tables.trip_gps_retention).toEqual([]);

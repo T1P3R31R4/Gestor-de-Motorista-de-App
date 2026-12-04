@@ -1,3 +1,4 @@
+import { consumptionUnit } from '@/utils/vehicleEnergy';
 import { SelectionModal, type FipeItem } from '@/components/selectionModal';
 import Toast from '@/components/Toast';
 import { colors } from '@/constants/AppColors';
@@ -649,9 +650,7 @@ export default function GaragemScreen() {
 
                 {/* Consumo Estimado */}
                 <Text style={styles.label}>
-                  {form.carFuel?.toLowerCase().includes('eletr')
-                    ? 'Consumo estimado (kWh/100km)'
-                    : 'Consumo estimado (Km/L)'}
+                  Consumo estimado ({consumptionUnit(form.carFuel)})
                 </Text>
                 <TextInput
                   style={styles.input}

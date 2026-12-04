@@ -1,3 +1,4 @@
+import { consumptionUnit } from '@/utils/vehicleEnergy';
 import { colors } from '@/constants/AppColors';
 import { useData } from '@/contexts/DataContext';
 import { getAllSettings } from '@/database/services';
@@ -22,7 +23,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 export default function ConfigGeralScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { dados, salvarConfiguracoes } = useData();
+  const { dados, salvarConfiguracoes, veiculoAtivo } = useData();
 
   const [meta, setMeta] = useState('');
   const [consumo, setConsumo] = useState('');
@@ -139,7 +140,7 @@ export default function ConfigGeralScreen() {
         <View style={styles.card}>
           <View style={styles.cardHeader}>
             <Ionicons name="speedometer-outline" size={24} color={colors.accentBlue} />
-            <Text style={styles.cardTitle}>Consumo Estimado (Km/L)</Text>
+            <Text style={styles.cardTitle}>Consumo estimado ({consumptionUnit(veiculoAtivo?.car_fuel)})</Text>
           </View>
           <Text style={styles.cardDesc}>
             Usado para calcular custos enquanto não houver abastecimentos suficientes no período.
@@ -158,8 +159,8 @@ export default function ConfigGeralScreen() {
               <Text style={styles.infoTextBold}>
                 {' '}
                 {dados?.consumoMedio && dados.consumoMedio > 0
-                  ? `Real (${dados.consumoMedio} Km/L)`
-                  : `Estimado (${dados?.consumoEstimado || 10} Km/L)`}
+                  ? `Real (${dados.consumoMedio} ${consumptionUnit(veiculoAtivo?.car_fuel)})`
+                  : `Estimado (${dados?.consumoEstimado || 10} ${consumptionUnit(veiculoAtivo?.car_fuel)})`}
               </Text>
             </Text>
           </View>
@@ -172,7 +173,7 @@ export default function ConfigGeralScreen() {
             <Text style={styles.cardTitle}>Custo Previsto por Km (R$)</Text>
           </View>
           <Text style={styles.cardDesc}>
-            Taxa de depreciação e desgaste do veículo (pneus, revisões, IPVA e seguro). Referência: ~R$ 0,30/km.
+            Provisão por km do veículo ativo para desgaste e demais custos previstos. Confira o valor para o seu veículo.
           </Text>
           <TextInput
             style={styles.input}
