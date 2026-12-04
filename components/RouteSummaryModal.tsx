@@ -1,3 +1,4 @@
+import { workShiftArea } from '@/utils/workShiftArea';
 import { colors } from '@/constants/AppColors';
 import { RouteCoordinate, sanitizeRouteCoordinates } from '@/utils/distance';
 import { displayRouteSegments, workShiftSegmentDetails } from '@/utils/trackingRoute';
@@ -22,6 +23,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 // Importação condicional para segurança no bundler/web
 let MapView: any = null;
 let Polyline: any = null;
+let Polygon: any = null;
 let Marker: any = null;
 
 if (Platform.OS !== 'web') {
@@ -30,6 +32,7 @@ if (Platform.OS !== 'web') {
     MapView = Maps.default || Maps;
     Polyline = Maps.Polyline;
     Marker = Maps.Marker;
+    Polygon = Maps.Polygon;
   } catch {
     // Fallback se não disponível
   }
@@ -71,8 +74,11 @@ export default function RouteSummaryModal({
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   const sections = useMemo(() => selectableWorkSegments ? workShiftSegmentDetails(routeCoordinates) : [],
     [selectableWorkSegments, routeCoordinates]);
+  const [areaMode, setAreaMode] = useState(false);
+  const areas = useMemo(() => areaMode ? workShiftArea(routeCoordinates) : [],
+    [areaMode, routeCoordinates]);
   const selected = selectedIndex === null ? undefined : sections[selectedIndex];
-  useEffect(() => { setSelectedIndex(null); }, [visible, routeCoordinates]);
+  useEffect(() => { setSelectedIndex(null); setAreaMode(false); }, [visible, routeCoordinates]);
   const mapRef = useRef<any>(null);
   const [isMapReady, setIsMapReady] = useState(false);
   const [isModalShown, setIsModalShown] = useState(false);
@@ -247,7 +253,19 @@ export default function RouteSummaryModal({
         </View>
 
         <ScrollView style={styles.content} contentContainerStyle={styles.contentContainer}>
-          {/* Mapa do Trajeto */}
+          {selectableWorkSegments && MapView && Polygon && displayCoords.length > 0 && (
+            <View style={{ flexDirection: 'row' }}>
+              {['Percursos', 'Área de atuação'].map((label, index) => (
+                <TouchableOpacity key={label} accessibilityRole="button"
+                  accessibilityState={{ selected: areaMode === (index === 1) }}
+                  style={[styles.segmentButton, areaMode === (index === 1) && { borderColor: colors.primary }]}
+                  onPress={() => setAreaMode(index === 1)}>
+                  <Text style={styles.statLabel}>{label}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          )}
+          {areaMode && <Text style={styles.kmCardDesc}>Regiões aproximadas com registros GPS. As ruas percorridas aparecem em Percursos.</Text>}
           <View style={styles.mapContainer}>
             {Platform.OS !== 'web' && MapView && displayCoords.length > 0 ? (
               <MapView
@@ -268,7 +286,11 @@ export default function RouteSummaryModal({
                   }
                 }}
               >
-                {hasValidPolyline && Polyline && routePresentation.segments.map((segment, index) => (
+                {areaMode && Polygon && areas.map(area => (
+                  <Polygon key={area.key} coordinates={area.coordinates}
+                    fillColor="rgba(24, 159, 126, 0.32)" strokeColor="transparent" strokeWidth={0} />
+                ))}
+                {!areaMode && hasValidPolyline && Polyline && routePresentation.segments.map((segment, index) => (
                   segment.length >= 2 ? (
                     <Polyline
                       key={`route-segment-${index}`}
@@ -282,7 +304,7 @@ export default function RouteSummaryModal({
                 ))}
                 {/* Trechos amostrados com pouca densidade: linha laranja indica
                     ligação estimada entre fixes, NÃO uma rua confirmada. */}
-                {Polyline && routePresentation.sparseEdges.map((edge, index) => (
+                {!areaMode && Polyline && routePresentation.sparseEdges.map((edge, index) => (
                   <Polyline
                     key={`route-uncertain-${index}`}
                     coordinates={edge}
@@ -296,13 +318,13 @@ export default function RouteSummaryModal({
                     } : undefined}
                   />
                 ))}
-                {Marker && sections.flatMap((section, index) => section.stops.map((stop, stopIndex) => (
+                {!areaMode && Marker && sections.flatMap((section, index) => section.stops.map((stop, stopIndex) => (
                   <Marker key={`stop-${index}-${stopIndex}`} coordinate={stop}
                     title={`Possível parada · Trecho ${index + 1}`}
                     description={`${Math.floor((stop.end - stop.start) / 60000)} min observados`}
                     pinColor={colors.warning} onPress={() => setSelectedIndex(index)} />
                 )))}
-                {Marker && displayCoords.length >= 1 && (
+                {!areaMode && Marker && displayCoords.length >= 1 && (
                   <Marker
                     coordinate={{
                       latitude: displayCoords[0].latitude,
@@ -312,7 +334,7 @@ export default function RouteSummaryModal({
                     pinColor="green"
                   />
                 )}
-                {Marker && displayCoords.length >= 2 && (
+                {!areaMode && Marker && displayCoords.length >= 2 && (
                   <Marker
                     coordinate={{
                       latitude: displayCoords[displayCoords.length - 1].latitude,
@@ -338,7 +360,7 @@ export default function RouteSummaryModal({
             )}
           </View>
 
-          {sections.length > 0 && (
+          {!areaMode && sections.length > 0 && (
             <View style={styles.kmInputCard}>
               <Text style={styles.kmCardTitle}>Trechos GPS</Text>
               <ScrollView horizontal>
@@ -387,7 +409,7 @@ export default function RouteSummaryModal({
             </View>
           )}
 
-          {routePresentation.sparseEdges.length > 0 && (
+          {!areaMode && routePresentation.sparseEdges.length > 0 && (
             <View style={{ flexDirection: 'row', alignItems: 'flex-start', padding: 12, marginBottom: 14, borderRadius: 10, backgroundColor: 'rgba(251,197,49,0.10)' }}>
               <Ionicons name="warning-outline" size={19} color={colors.warning} style={{ marginRight: 8, marginTop: 2 }} />
               <Text style={{ color: colors.textSecondary, flex: 1, fontSize: 13 }}>
