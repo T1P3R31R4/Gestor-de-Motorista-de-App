@@ -190,7 +190,7 @@ export default function FinanceiroScreen() {
   return (
     <View style={styles.container}>
       {route && (
-        <RouteSummaryModal visible readOnly title="Trajeto do turno" onClose={() => setRoute(null)}
+        <RouteSummaryModal visible readOnly selectableWorkSegments title="Trajeto do turno" onClose={() => setRoute(null)}
           onConfirm={() => {}} routeCoordinates={route.points} distanciaGpsKm={route.distance}
           kmInicial={route.start} kmFinalRegistrada={route.end} />
       )}

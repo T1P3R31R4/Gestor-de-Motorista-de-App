@@ -95,6 +95,25 @@ export function analyzeRouteCoverage(points: unknown): RouteCoverage {
   return { segments, gapCount: segments.length - 1, longestGapSeconds, sparseEdges };
 }
 
+/** Um trecho é uma sequência observada entre lacunas de cobertura. */
+export function workShiftSegmentDetails(points: unknown) {
+  return analyzeRouteCoverage(points).segments.map(segment => {
+    const first = segment[0].timestamp;
+    const last = segment[segment.length - 1].timestamp;
+    const timed = segment.every((p, i) =>
+      typeof p.timestamp === 'number' && Number.isFinite(p.timestamp) &&
+      p.timestamp > 0 && (i === 0 || p.timestamp >= (segment[i - 1].timestamp ?? Infinity)));
+    return {
+      points: segment,
+      distanceKm: measuredRouteDistanceKm(segment),
+      start: timed ? first : undefined,
+      end: timed ? last : undefined,
+      seconds: timed && first !== undefined && last !== undefined && segment.length > 1
+        ? Math.round((last - first) / 1000) : undefined,
+    };
+  });
+}
+
 /** Limita pontos de desenho SEM simplificar através de lacunas. */
 export function displayRouteSegments(points: unknown, maxPoints = 400): RouteCoverage {
   const coverage = analyzeRouteCoverage(points);

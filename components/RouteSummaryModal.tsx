@@ -1,6 +1,6 @@
 import { colors } from '@/constants/AppColors';
 import { RouteCoordinate, sanitizeRouteCoordinates } from '@/utils/distance';
-import { displayRouteSegments } from '@/utils/trackingRoute';
+import { displayRouteSegments, workShiftSegmentDetails } from '@/utils/trackingRoute';
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -49,6 +49,7 @@ export interface RouteSummaryModalProps {
   isSaving?: boolean;
   /** Visualização sem editar ou confirmar o hodômetro. */
   readOnly?: boolean;
+  selectableWorkSegments?: boolean;
   kmFinalRegistrada?: number | null;
 }
 
@@ -63,9 +64,15 @@ export default function RouteSummaryModal({
   confirmText = 'Confirmar e Finalizar',
   isSaving = false,
   readOnly = false,
+  selectableWorkSegments = false,
   kmFinalRegistrada = null,
 }: RouteSummaryModalProps) {
   const insets = useSafeAreaInsets();
+  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+  const sections = useMemo(() => selectableWorkSegments ? workShiftSegmentDetails(routeCoordinates) : [],
+    [selectableWorkSegments, routeCoordinates]);
+  const selected = selectedIndex === null ? undefined : sections[selectedIndex];
+  useEffect(() => { setSelectedIndex(null); }, [visible, routeCoordinates]);
   const mapRef = useRef<any>(null);
   const [isMapReady, setIsMapReady] = useState(false);
   const [isModalShown, setIsModalShown] = useState(false);
@@ -266,7 +273,9 @@ export default function RouteSummaryModal({
                     <Polyline
                       key={`route-segment-${index}`}
                       coordinates={segment}
-                      strokeColor={colors.primary}
+                      tappable={selectableWorkSegments}
+                      onPress={selectableWorkSegments ? () => setSelectedIndex(index) : undefined}
+                      strokeColor={selectedIndex === index ? colors.warning : colors.primary}
                       strokeWidth={4}
                     />
                   ) : null
@@ -280,6 +289,11 @@ export default function RouteSummaryModal({
                     strokeColor={colors.warning}
                     strokeWidth={5}
                     lineDashPattern={[8, 7]}
+                    tappable={selectableWorkSegments}
+                    onPress={selectableWorkSegments ? () => {
+                      const section = sections.findIndex(s => s.points.includes(edge[0]));
+                      if (section >= 0) setSelectedIndex(section);
+                    } : undefined}
                   />
                 ))}
                 {Marker && displayCoords.length >= 1 && (
@@ -317,6 +331,39 @@ export default function RouteSummaryModal({
               </View>
             )}
           </View>
+
+          {sections.length > 0 && (
+            <View style={styles.kmInputCard}>
+              <Text style={styles.kmCardTitle}>Trechos GPS</Text>
+              <ScrollView horizontal>
+                {sections.map((section, index) => (
+                  <TouchableOpacity key={index} accessibilityRole="button"
+                    accessibilityState={{ selected: selectedIndex === index }}
+                    style={[styles.segmentButton, selectedIndex === index && { borderColor: colors.primary }]}
+                    onPress={() => setSelectedIndex(index)}>
+                    <Text style={styles.statLabel}>{section.points.length === 1 ? 'Ponto isolado' : 'Trecho'} {index + 1}</Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+              {selected && (
+                <View accessibilityLiveRegion="polite">
+                  <Text style={styles.kmCardTitle}>Detalhes · {(selectedIndex ?? 0) + 1}</Text>
+                  {selected.start !== undefined && selected.end !== undefined ? (
+                    <Text style={styles.kmCardDesc}>
+                      Início: {new Date(selected.start).toLocaleString('pt-BR')}{'\n'}
+                      Fim: {new Date(selected.end).toLocaleString('pt-BR')}
+                    </Text>
+                  ) : <Text style={styles.kmCardDesc}>Horários indisponíveis</Text>}
+                  <Text style={styles.kmCardDesc}>
+                    {selected.seconds === undefined ? 'Duração indisponível' :
+                      `Duração: ${Math.floor(selected.seconds / 60)} min ${selected.seconds % 60} s`}{'\n'}
+                    {selected.points.length === 1 ? 'Distância indisponível' :
+                      `Distância GPS: ${selected.distanceKm.toLocaleString('pt-BR', { maximumFractionDigits: 3 })} km`}
+                  </Text>
+                </View>
+              )}
+            </View>
+          )}
 
           {routePresentation.gapCount > 0 && (
             <View style={{ flexDirection: 'row', alignItems: 'flex-start', padding: 12, marginBottom: 14, borderRadius: 10, backgroundColor: 'rgba(251,197,49,0.10)' }}>
@@ -473,6 +520,7 @@ const styles = StyleSheet.create({
     padding: 16,
     paddingBottom: 24,
   },
+  segmentButton: { padding: 12, marginVertical: 8, marginRight: 8, borderRadius: 8, borderWidth: 1, borderColor: colors.border },
   mapContainer: {
     height: 220,
     borderRadius: 14,
