@@ -1,3 +1,4 @@
+import { OfferCostSettings } from '@/components/OfferCostSettings';
 import { consumptionUnit } from '@/utils/vehicleEnergy';
 import { colors } from '@/constants/AppColors';
 import { useData } from '@/contexts/DataContext';
@@ -143,7 +144,7 @@ export default function ConfigGeralScreen() {
             <Text style={styles.cardTitle}>Consumo estimado ({consumptionUnit(veiculoAtivo?.car_fuel)})</Text>
           </View>
           <Text style={styles.cardDesc}>
-            Usado para calcular custos enquanto não houver abastecimentos suficientes no período.
+            Usado para calcular custos enquanto o histórico do veículo for insuficiente.
           </Text>
           <TextInput
             style={styles.input}
@@ -185,7 +186,7 @@ export default function ConfigGeralScreen() {
           />
           <View style={styles.infoBox}>
             <Text style={styles.infoText}>
-              ℹ️ Custo total estimado = (Gasolina ÷ Consumo) + Custo previsto/km
+              Custo estimado por km = combustível ou recarga por km + provisão por km.
             </Text>
           </View>
         </View>
@@ -221,6 +222,12 @@ export default function ConfigGeralScreen() {
           </View>
           <Ionicons name="chevron-forward" size={20} color={colors.textSecondary} />
         </TouchableOpacity>
+
+        {veiculoAtivo && dados && (
+          <OfferCostSettings key={veiculoAtivo.id} vehicleId={veiculoAtivo.id} fuel={veiculoAtivo.car_fuel}
+            historyCost={dados.energyCostKm} measuredConsumption={dados.consumoMedio}
+            reserve={dados.custoPrevisto} />
+        )}
 
         {/* Botão Salvar */}
         <TouchableOpacity
