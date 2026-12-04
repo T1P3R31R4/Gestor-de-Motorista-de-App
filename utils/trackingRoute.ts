@@ -40,6 +40,20 @@ function validMapPoint(value: unknown): value is RouteMapPoint {
     !(point.latitude === 0 && point.longitude === 0);
 }
 
+/** Geometria de turno: conserva o horário disponível, inclusive ao reabrir do SQLite. */
+export function workShiftRoute(points: unknown): RouteMapPoint[] {
+  if (!Array.isArray(points)) return [];
+  return points.filter(validMapPoint).map(({ latitude, longitude, timestamp }) =>
+    typeof timestamp === 'number' && Number.isFinite(timestamp) && timestamp > 0
+      ? { latitude, longitude, timestamp } : { latitude, longitude });
+}
+
+export function readWorkShiftRoute(json?: string | null): RouteMapPoint[] {
+  if (!json) return [];
+  try { return workShiftRoute(JSON.parse(json)); }
+  catch { return []; }
+}
+
 /**
  * Não liga duas amostras se a ausência de leituras é longa e o veículo mudou
  * significativamente de posição. A regra é conservadora: não conhece as ruas.
