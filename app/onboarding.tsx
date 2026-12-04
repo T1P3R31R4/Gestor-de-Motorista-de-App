@@ -1,3 +1,4 @@
+import { consumptionUnit } from '@/utils/vehicleEnergy';
 import { PLATAFORMAS_TRABALHO } from '@/constants/workPlatforms';
 import { colors } from '@/constants/AppColors';
 import {
@@ -393,7 +394,7 @@ export default function OnboardingScreen({ onComplete }: OnboardingProps) {
               placeholderTextColor={colors.muted} 
             />
 
-            <Text style={styles.label}>Consumo medio estimado (Km/L)</Text>
+            <Text style={styles.label}>Consumo médio estimado ({consumptionUnit(combustivelSelecionado?.nome)})</Text>
             <TextInput 
               style={styles.input} 
               value={consumo} 

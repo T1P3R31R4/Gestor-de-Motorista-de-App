@@ -1,170 +1,96 @@
 import { colors } from '@/constants/AppColors';
 import { useData } from '@/contexts/DataContext';
-import { insertFuelLog } from '@/database/services';
+import { insertEnergyLog } from '@/database/services';
 import { logger } from '@/utils/logger';
-import { parseMoney } from '@/utils/parseMoney';
+import { energyChoices, energyUnits, type Energy } from '@/utils/vehicleEnergy';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useState } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Alert, ScrollView, StyleSheet, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
 
+function Choice({ values, value, onChange }: { values: readonly string[]; value: string; onChange: (v: string) => void }) {
+  return <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: 12 }}>
+    {values.map(option => <TouchableOpacity key={option} accessibilityRole="radio"
+      accessibilityState={{ checked: value === option }} onPress={() => onChange(option)}
+      style={{ padding: 10, borderWidth: 1, borderColor: option === value ? colors.primary : colors.border }}>
+      <Text style={{ color: colors.text }}>{option}</Text>
+    </TouchableOpacity>)}
+  </View>;
+}
+
+function decimal(text: string): number {
+  return /^\d+(?:[,.]\d+)?$/.test(text.trim()) ? Number(text.trim().replace(',', '.')) : NaN;
+}
+
 export default function AbastecerScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { atualizarDados, dados } = useData();
-
-  const [kmAtual, setKmAtual] = useState('');
-  const [litros, setLitros] = useState('');
-  const [valorTotal, setValorTotal] = useState('');
-  const [tanqueCheio, setTanqueCheio] = useState(true);
-  const [salvando, setSalvando] = useState(false);
-
+  const { atualizarDados, dados, veiculoAtivo } = useData();
+  const choices = energyChoices(veiculoAtivo?.car_fuel);
+  const [source, setSource] = useState<Energy>(choices[0]);
+  const [site, setSite] = useState('Casa');
+  const [payment, setPayment] = useState('Pago');
+  const [km, setKm] = useState('');
+  const [quantity, setQuantity] = useState('');
+  const [amount, setAmount] = useState('');
+  const [full, setFull] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const lock = React.useRef(false);
+  const electric = source === 'Eletricidade';
   useEffect(() => {
-    setKmAtual(dados.kmAtual.toString());
-  }, [dados.kmAtual]);
-
-  const getPrecoPorLitro = () => {
-    const l = parseMoney(litros);
-    const v = parseMoney(valorTotal);
-    if (!l || !v) return "0.00";
-    return (v / l).toFixed(3);
-  };
-
-  const handleSalvar = async () => {
-    if (!litros || !valorTotal || !kmAtual) {
-      Alert.alert("Erro", "Preencha todos os campos.");
+    setSource(energyChoices(veiculoAtivo?.car_fuel)[0]);
+    setKm(String(dados.kmAtual));
+    setQuantity(''); setAmount(''); setPayment('Pago'); setFull(true);
+  }, [veiculoAtivo?.id, veiculoAtivo?.car_fuel, dados.kmAtual]);
+  const volume = decimal(quantity);
+  const total = electric && payment === 'Gratuita' ? 0 : electric && payment === 'Ainda não sei' ? null : decimal(amount);
+  const validTotal = total === null || (Number.isFinite(total) && (total > 0 || (electric && payment === 'Gratuita')));
+  const save = async () => {
+    if (lock.current) return;
+    const odometer = Number(km);
+    if (!veiculoAtivo || !choices.includes(source) || !/^\d+$/.test(km) || !Number.isSafeInteger(odometer) ||
+      odometer < dados.kmAtual || !(volume > 0) || !Number.isFinite(volume) || !validTotal) {
+      Alert.alert('Confira os dados', 'Verifique a quantidade, o valor e o hodômetro do veículo.');
       return;
     }
-
-    setSalvando(true);
-
+    lock.current = true; setSaving(true);
     try {
-      const litrosNum = parseMoney(litros);
-      const totalNum = parseMoney(valorTotal);
-      if (litrosNum <= 0) {
-        Alert.alert('Erro', 'Litros deve ser maior que zero.');
-        return;
-      }
-      if (totalNum <= 0) {
-        Alert.alert('Erro', 'Valor total deve ser maior que zero.');
-        return;
-      }
-
-      const kmNum = parseInt(kmAtual, 10);
-      if (!Number.isFinite(kmNum) || kmNum <= 0) {
-        Alert.alert('Erro', 'Quilometragem inválida. Informe um valor numérico maior que zero.');
-        return;
-      }
-
-      if (kmNum < dados.kmAtual) {
-        Alert.alert('Erro', 'A quilometragem não pode ser menor que a última quilometragem registrada.');
-        return;
-      }
-
-      const precoCalculado = totalNum / litrosNum;
-
-      await insertFuelLog(
-        new Date().toISOString(),
-        kmNum,
-        litrosNum,
-        totalNum,
-        precoCalculado,
-        tanqueCheio
-      );
-      logger.info({ context: 'Abastecer.handleSalvar', message: 'Abastecimento salvo com sucesso.' });
-
+      await insertEnergyLog(veiculoAtivo.id, new Date().toISOString(), odometer, source, volume, total,
+        electric ? site : null, !electric && full);
       await atualizarDados();
-
-      Alert.alert("Sucesso", `Abastecimento registrado!\nPreço: R$ ${precoCalculado.toFixed(3)}/L`, [
-        { text: "OK", onPress: () => router.back() }
-      ]);
-
+      router.back();
     } catch (error) {
-      logger.error({ context: 'Abastecer.handleSalvar', message: 'Falha ao salvar abastecimento.', error });
-      Alert.alert("Erro", "Falha ao salvar.");
-    } finally {
-      setSalvando(false);
-    }
+      logger.error({ context: 'Energia.salvar', message: 'Falha ao registrar energia.', error });
+      Alert.alert('Falha ao salvar', error instanceof Error ? error.message : 'Tente novamente.');
+    } finally { lock.current = false; setSaving(false); }
   };
-
-  return (
-    <ScrollView style={styles.container} contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 24 }}>
-      <View style={styles.header}>
-        <Text style={styles.title}>Novo Abastecimento</Text>
-        <Text style={styles.subtitle}>Registre para controlar seu custo por Km</Text>
-      </View>
-
-      <View style={styles.card}>
-        <Text style={styles.label}>Hodômetro (Km)</Text>
-        <TextInput
-          style={styles.input}
-          value={kmAtual}
-          onChangeText={setKmAtual}
-          keyboardType="numeric"
-          placeholderTextColor={colors.muted}
-        />
-
-        <View style={styles.row}>
-          <View style={[styles.inputHalf, { marginRight: 10 }]}>
-            <Text style={styles.label}>Valor Total (R$)</Text>
-            <TextInput
-              style={styles.input}
-              value={valorTotal}
-              onChangeText={setValorTotal}
-              keyboardType="numeric"
-              placeholder="Ex: 200.00"
-              placeholderTextColor={colors.muted}
-            />
-          </View>
-          <View style={styles.inputHalf}>
-            <Text style={styles.label}>Litros</Text>
-            <TextInput
-              style={styles.input}
-              value={litros}
-              onChangeText={setLitros}
-              keyboardType="numeric"
-              placeholder="Ex: 35.5"
-              placeholderTextColor={colors.muted}
-            />
-          </View>
-        </View>
-
-        <View style={styles.infoBox}>
-          <Text style={styles.infoLabel}>Preço por Litro Calculado:</Text>
-          <Text style={styles.infoValue}>R$ {getPrecoPorLitro()}</Text>
-        </View>
-
-        <View style={styles.switchRow}>
-          <Text style={styles.switchLabel}>Encheu o Tanque?</Text>
-          <Switch
-            value={tanqueCheio}
-            onValueChange={setTanqueCheio}
-            trackColor={{ false: colors.switchTrack, true: colors.primary }}
-            thumbColor={tanqueCheio ? colors.text : colors.switchThumbOff}
-          />
-        </View>
-        <Text style={styles.hint}>
-          {tanqueCheio
-            ? "✅ Isso permite calcular a média de consumo exata."
-            : "⚠️ Abastecimento parcial não atualiza a média de consumo."}
-        </Text>
-      </View>
-
-      <TouchableOpacity
-        style={[styles.button, salvando && { opacity: 0.7 }]}
-        onPress={handleSalvar}
-        disabled={salvando}
-      >
-        <Text style={styles.buttonText}>
-          {salvando ? "SALVANDO..." : "CONFIRMAR ABASTECIMENTO"}
-        </Text>
-      </TouchableOpacity>
-
-      <TouchableOpacity style={styles.cancelButton} onPress={() => router.back()}>
-        <Text style={styles.cancelText}>Cancelar</Text>
-      </TouchableOpacity>
-    </ScrollView>
-  );
+  return <ScrollView style={styles.container} contentContainerStyle={{ paddingBottom: insets.bottom + 24 }} keyboardShouldPersistTaps="handled">
+    <View style={styles.header}><Text style={styles.title}>{electric ? 'Nova recarga' : 'Novo abastecimento'}</Text>
+      <Text style={styles.subtitle}>{veiculoAtivo?.car_model}</Text></View>
+    <View style={styles.card}>
+      <Text style={styles.label}>Energia utilizada</Text>
+      <Choice values={choices} value={source} onChange={v => { setSource(v as Energy); setQuantity(''); setAmount(''); setPayment('Pago'); }} />
+      <Text style={styles.label}>Hodômetro (km)</Text>
+      <TextInput style={styles.input} value={km} onChangeText={setKm} keyboardType="number-pad" />
+      <Text style={styles.label}>Quantidade ({energyUnits[source]})</Text>
+      <TextInput style={styles.input} value={quantity} onChangeText={setQuantity} keyboardType="decimal-pad" />
+      {electric && <>
+        <Text style={styles.label}>Local da recarga</Text>
+        <Choice values={['Casa','Trabalho','Eletroposto','Outro']} value={site} onChange={setSite} />
+        <Text style={styles.label}>Custo da sessão</Text>
+        <Choice values={['Pago','Gratuita','Ainda não sei']} value={payment} onChange={setPayment} />
+      </>}
+      {(!electric || payment === 'Pago') && <>
+        <Text style={styles.label}>Total pago (R$)</Text>
+        <TextInput style={styles.input} value={amount} onChangeText={setAmount} keyboardType="decimal-pad" />
+      </>}
+      {total !== null && validTotal && volume > 0 && <Text style={styles.infoLabel}>R$ {(total / volume).toFixed(3)} / {energyUnits[source]}</Text>}
+      {!electric && <View style={styles.switchRow}><Text style={styles.switchLabel}>Tanque cheio</Text>
+        <Switch value={full} onValueChange={setFull} /></View>}
+    </View>
+    <TouchableOpacity style={styles.button} disabled={saving} onPress={save}><Text style={styles.buttonText}>{saving ? 'Salvando…' : 'Salvar registro'}</Text></TouchableOpacity>
+    <TouchableOpacity style={styles.cancelButton} onPress={() => router.back()}><Text style={styles.cancelText}>Cancelar</Text></TouchableOpacity>
+  </ScrollView>;
 }
 
 const styles = StyleSheet.create({

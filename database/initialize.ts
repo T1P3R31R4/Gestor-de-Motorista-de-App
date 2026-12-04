@@ -43,11 +43,12 @@ export async function ensureTrackingSchemaReady(): Promise<void> {
   const db = await getDatabase();
   try {
     const row = await db.getFirstAsync<{ version: number }>('SELECT version FROM db_version WHERE id = 1');
-    if ((row?.version ?? 0) >= 11) {
+    if ((row?.version ?? 0) >= 12) {
       // Garante que um db_version restaurado ou inconsistente não esconda
       // colunas faltantes após uma importação/interrupção.
       await db.getFirstAsync('SELECT work_activity, capture_mode, session_kind, lifecycle_state, deleted_at, trash_expires_at FROM shifts LIMIT 1');
       await db.getFirstAsync('SELECT shift_id FROM trip_gps_retention LIMIT 1');
+      await db.getFirstAsync('SELECT id FROM energy_history LIMIT 1');
       trackingSchemaReady = true;
       return;
     }
@@ -330,6 +331,7 @@ export async function initializeDatabase() {
   // V10: prepara retenção sem apagar informações GPS nesta atualização.
   await migrateTripRetentionV10(db, currentVersion);
   await migrateWorkActivityV11(db);
+  await migrateEnergyV12(db);
 
   logger.info({ context: 'Database.initialize', message: 'Banco de dados pronto e verificado.' });
 }
@@ -524,6 +526,26 @@ async function migrateToV9(db: SQLite.SQLiteDatabase, currentVersion: number) {
   }
 }
 
+async function migrateEnergyV12(db: SQLite.SQLiteDatabase) {
+  await db.execAsync(`
+    CREATE TABLE IF NOT EXISTS energy_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      veiculo_id INTEGER NOT NULL REFERENCES vehicles(id),
+      date TEXT NOT NULL, current_km INTEGER NOT NULL CHECK(current_km >= 0),
+      source TEXT NOT NULL CHECK(source IN ('Gasolina','Etanol','Diesel','GNV','Eletricidade')),
+      quantity REAL NOT NULL CHECK(quantity > 0), total_paid REAL CHECK(total_paid >= 0),
+      charging_site TEXT, is_full_tank INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_energy_vehicle_km ON energy_logs(veiculo_id,current_km);
+    CREATE VIEW IF NOT EXISTS energy_history AS
+      SELECT id, veiculo_id, date, current_km, NULL AS source, liters AS quantity,
+        total_paid, NULL AS charging_site, is_full_tank FROM fuel_logs
+      UNION ALL
+      SELECT -id, veiculo_id, date, current_km, source, quantity, total_paid, charging_site, is_full_tank FROM energy_logs;
+    UPDATE db_version SET version = 12 WHERE id = 1 AND version < 12;
+  `);
+}
+
 async function migrateWorkActivityV11(db: SQLite.SQLiteDatabase) {
   await ensureColumnExists(db, 'shifts', 'work_activity', 'ALTER TABLE shifts ADD COLUMN work_activity TEXT;');
   await db.runAsync('UPDATE db_version SET version = 11 WHERE id = 1 AND version < 11');
@@ -537,4 +559,5 @@ export async function reconcileTrackingSessionsAfterBackupRestore(): Promise<voi
   await migrateToV9(db, 8);
   await migrateTripRetentionV10(db, 9);
   await migrateWorkActivityV11(db);
+  await migrateEnergyV12(db);
 }

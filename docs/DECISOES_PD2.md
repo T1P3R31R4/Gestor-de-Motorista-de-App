@@ -22,6 +22,8 @@
 
 ## Distâncias e hodômetro (D6)
 
+A identificação da origem do hodômetro final foi adiada para depois do PD2. O semáforo de ofertas tem prioridade no PD2.
+
 - Distância GPS é uma **estimativa**, usada para sugerir quilometragem e hodômetro final.
 - Usuário confirma ou corrige o valor; preservar **proveniência**: `gps_estimated` (estimativa aceita sem verificação), `user_verified` (usuário declara ter conferido no painel) e `user_adjusted` (valor ajustado sem declaração de conferência).
 - Exibir adequadamente estimativa e leitura/valor informado, sem confundi-los com medição direta do odômetro físico.

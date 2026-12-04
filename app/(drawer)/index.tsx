@@ -1,3 +1,4 @@
+import { consumptionUnit } from '@/utils/vehicleEnergy';
 import DashboardCard from '@/components/DashboardCard';
 import PendingShiftsAlert from '@/components/PendingShiftsAlert';
 import { measuredRouteDistanceKm, readWorkShiftRoute, workShiftRoute, type RouteMapPoint } from '@/utils/trackingRoute';
@@ -52,7 +53,7 @@ function formatHoursToHuman(totalHours: number): string {
 // ============================================================
 function DashboardPasseio() {
   const router = useRouter();
-  const { dados, veiculoAtivo, atualizarDados } = useData();
+  const { dados, veiculoAtivo, atualizarDados, getCustoPorKm } = useData();
   const [alertasManutencao, setAlertasManutencao] = useState<MaintenanceReminder[]>([]);
 
   // Rastreamento Manual em Primeiro Plano (Passeio)
@@ -460,7 +461,7 @@ function DashboardPasseio() {
             <Ionicons name="flask-outline" size={22} color={colors.textSecondary} />
             <Text style={stylesPasseio.statLabel}>Consumo</Text>
             <Text style={stylesPasseio.statValue}>
-              {dados.consumoMedio > 0 ? dados.consumoMedio : dados.consumoEstimado} Km/L
+              {dados.consumoMedio > 0 ? dados.consumoMedio : dados.consumoEstimado} {consumptionUnit(veiculoAtivo?.car_fuel)}
             </Text>
           </View>
         </View>
@@ -491,7 +492,7 @@ function DashboardPasseio() {
           <Text style={stylesPasseio.cardTitle}>Gastos do Mês</Text>
         </View>
         <View style={stylesPasseio.grid}>
-          <DashboardCard title="Combustível" value={dados.gastosCarro.toFixed(2)} unit="R$" alertColor={colors.warning} />
+          <DashboardCard title="Gastos do veículo" value={dados.gastosCarro.toFixed(2)} unit="R$" alertColor={colors.warning} />
           <DashboardCard title="Despesas" value={dados.gastosPessoais.toFixed(2)} unit="R$" alertColor={colors.danger} />
           <DashboardCard
             title="Total Mês"
@@ -499,7 +500,7 @@ function DashboardPasseio() {
             unit="R$"
             alertColor={dados.gastosCarro + dados.gastosPessoais > 0 ? colors.danger : colors.muted}
           />
-          <DashboardCard title="Custo/Km" value={dados.custoPrevisto.toFixed(2)} unit="R$/km" alertColor={colors.primary} />
+          <DashboardCard title="Custo/Km" value={getCustoPorKm()} unit="R$/km" alertColor={dados.energyCostKm === null ? colors.muted : colors.primary} />
         </View>
       </View>
 
@@ -510,7 +511,7 @@ function DashboardPasseio() {
           onPress={() => router.push('/abastecer')}
         >
           <Ionicons name="color-fill" size={22} color={colors.textOnPrimary} />
-          <Text style={stylesPasseio.actionBtnText}>ABASTECER</Text>
+          <Text style={stylesPasseio.actionBtnText}>{consumptionUnit(veiculoAtivo?.car_fuel) === 'kWh/100 km' ? 'RECARREGAR' : 'ABASTECER / RECARGA'}</Text>
         </TouchableOpacity>
         <TouchableOpacity
           style={[stylesPasseio.actionBtn, { backgroundColor: colors.accentBlue }]}
@@ -800,7 +801,7 @@ function DashboardTrabalho() {
     }, [atualizarDados, turnoAbertoId, veiculoAtivo?.id])
   );
 
-  const custoKm = getCustoPorKm ? getCustoPorKm() : '0.00';
+  const custoKm = getCustoPorKm();
   const progressoMeta = dados.metaMensal > 0 ? dados.faturamento / dados.metaMensal : 0;
   const porcentagemMeta = Math.min(100, Math.round(progressoMeta * 100));
   const horasHoje = Math.max(dados.horasTrabalhadasHojeDecimal || 0, 0);
@@ -811,6 +812,7 @@ function DashboardTrabalho() {
 
   const getCorCusto = () => {
     const valor = parseFloat(custoKm);
+    if (!Number.isFinite(valor)) return colors.muted;
     if (valor > 1.0) return colors.danger;
     if (valor > 0.7) return colors.warning;
     return colors.primary;
@@ -898,7 +900,7 @@ function DashboardTrabalho() {
           <DashboardCard title="Custo por Km" value={custoKm} unit="R$" alertColor={getCorCusto()} />
           <DashboardCard
             title="Consumo Medio"
-            value={`${dados.consumoMedio > 0 ? dados.consumoMedio : dados.consumoEstimado} Km/L`}
+            value={`${dados.consumoMedio > 0 ? dados.consumoMedio : dados.consumoEstimado} ${consumptionUnit(veiculoAtivo?.car_fuel)}`}
             unit={dados.consumoMedio > 0 ? '' : '(Est.)'}
           />
         </View>
@@ -941,7 +943,7 @@ function DashboardTrabalho() {
             activeOpacity={0.7}
           >
             <Ionicons name="color-fill" size={20} color={colors.textOnPrimary} style={styles.actionIconSmall} />
-            <Text style={[styles.actionButtonText, styles.actionButtonTextSmall]}>ABASTECER</Text>
+            <Text style={[styles.actionButtonText, styles.actionButtonTextSmall]}>{consumptionUnit(veiculoAtivo?.car_fuel) === 'kWh/100 km' ? 'RECARREGAR' : 'ABASTECER / RECARGA'}</Text>
           </TouchableOpacity>
           <TouchableOpacity
             style={[styles.actionButton, styles.secondaryButton, { backgroundColor: colors.accentBlue }]}

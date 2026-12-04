@@ -1,5 +1,5 @@
-export const BACKUP_VERSION = 7;
-export const SUPPORTED_BACKUP_VERSIONS = [4, 5, 6, 7];
+export const BACKUP_VERSION = 8;
+export const SUPPORTED_BACKUP_VERSIONS = [4, 5, 6, 7, 8];
 
 export const TABLE_NAMES = [
   'db_version',
@@ -9,6 +9,7 @@ export const TABLE_NAMES = [
   'trip_gps_retention',
   'rides',
   'fuel_logs',
+  'energy_logs',
   'expenses',
   'maintenance_reminders',
   'fixed_costs',
@@ -23,6 +24,7 @@ const REQUIRED_COLUMNS: Record<TableName, string[]> = {
   shifts: ['id', 'start_time', 'start_km'],
   trip_gps_retention: ['shift_id', 'classified_at', 'raw_expires_at', 'route_expires_at'],
   rides: ['id', 'shift_id', 'platform', 'amount', 'timestamp'],
+  energy_logs: ['id','veiculo_id','date','current_km','source','quantity','total_paid','charging_site','is_full_tank'],
   fuel_logs: ['id', 'date', 'current_km', 'liters', 'total_paid', 'price_per_liter'],
   expenses: ['id', 'category', 'amount', 'date'],
   maintenance_reminders: ['id', 'title', 'last_km', 'interval_km'],
@@ -73,6 +75,8 @@ export function validateBackupOrThrow(parsed: unknown): DatabaseBackup {
   if (version < 7 && !Array.isArray(tables.trip_gps_retention)) {
     tables.trip_gps_retention = [];
   }
+
+  if (version < 8) tables.energy_logs = [];
 
   const normalizedTables: Record<string, unknown[]> = {};
 

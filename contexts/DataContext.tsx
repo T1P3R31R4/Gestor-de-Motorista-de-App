@@ -20,6 +20,7 @@ interface DadosVeiculo {
   consumoMedio: number;
   consumoEstimado: number;
   precoGasolinaMedio: number;
+  energyCostKm: number | null;
   horasTrabalhadasMes: string;
   horasTrabalhadasHoje: string;
   horasTrabalhadasHojeDecimal: number;
@@ -76,6 +77,7 @@ const dadosIniciais: DadosVeiculo = {
   consumoMedio: 0,
   consumoEstimado: 10.0,
   precoGasolinaMedio: 0,
+  energyCostKm: null,
   horasTrabalhadasMes: '0h 00m',
   horasTrabalhadasHoje: '0h 00m',
   horasTrabalhadasHojeDecimal: 0,
@@ -114,12 +116,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const [veiculoAtivo, setVeiculoAtivoState] = useState<VehicleRow | null>(null);
   const [listaVeiculos, setListaVeiculos] = useState<VehicleRow[]>([]);
 
-  const getCustoPorKm = () => {
-    const consumoEfetivo = dados.consumoMedio > 0 ? dados.consumoMedio : dados.consumoEstimado;
-    if (consumoEfetivo === 0) return dados.custoPrevisto.toFixed(2);
-    const custoCombustivel = dados.precoGasolinaMedio > 0 ? dados.precoGasolinaMedio / consumoEfetivo : 0;
-    return (custoCombustivel + dados.custoPrevisto).toFixed(2);
-  };
+  const getCustoPorKm = () => dados.energyCostKm === null
+    ? '—' : (dados.energyCostKm + dados.custoPrevisto).toFixed(2);
 
   const salvarConfiguracoes = async (
     meta: number,
@@ -167,6 +165,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         consumoMedio: dashboard.consumoMedio,
         consumoEstimado: dashboard.consumoEstimado,
         precoGasolinaMedio: dashboard.precoGasolinaMedio,
+        energyCostKm: dashboard.energyCostKm,
         horasTrabalhadasMes: dashboard.horasTrabalhadasMes,
         horasTrabalhadasHoje: dashboard.horasTrabalhadasHoje,
         horasTrabalhadasHojeDecimal: dashboard.horasTrabalhadasHojeDecimal,

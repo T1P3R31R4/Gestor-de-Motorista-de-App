@@ -47,6 +47,9 @@ export default function TendenciasScreen() {
         )}
       </View>
 
+      {dados.energyCostKm === null ? <View style={styles.box}>
+        <Text style={styles.boxText}>Custo de energia por km indisponível para comparar turnos.</Text>
+      </View> : <>
       <View style={styles.box}>
         <Text style={styles.boxTitle}>Turno Dia x Noite</Text>
         <Text style={styles.boxText}>Melhor em receita/h: {dados.comparativoTurnos.melhorTurnoReceitaHora}</Text>
@@ -64,6 +67,7 @@ export default function TendenciasScreen() {
         <Text style={styles.boxText}>Ganho vs media: {dados.recomendacaoHorario30Dias.ganhoVsMedia >= 0 ? '+' : ''}R$ {dados.recomendacaoHorario30Dias.ganhoVsMedia.toFixed(2)}/h</Text>
         <Text style={styles.boxText}>{dados.recomendacaoHorario30Dias.insight}</Text>
       </View>
+      </>}
     </ScrollView>
   );
 }
