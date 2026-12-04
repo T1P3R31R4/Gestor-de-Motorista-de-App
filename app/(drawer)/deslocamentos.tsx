@@ -261,6 +261,7 @@ export default function DeslocamentosScreen() {
         onClose={() => { setMapShift(null); setMapCoords([]); }}
         onConfirm={() => undefined}
         readOnly
+        showTripStops
         kmInicial={mapShift?.start_km ?? 0}
         kmFinalRegistrada={mapShift?.end_km}
         distanciaGpsKm={mapDistance}

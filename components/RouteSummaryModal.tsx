@@ -53,6 +53,7 @@ export interface RouteSummaryModalProps {
   /** Visualização sem editar ou confirmar o hodômetro. */
   readOnly?: boolean;
   selectableWorkSegments?: boolean;
+  showTripStops?: boolean;
   kmFinalRegistrada?: number | null;
 }
 
@@ -68,12 +69,14 @@ export default function RouteSummaryModal({
   isSaving = false,
   readOnly = false,
   selectableWorkSegments = false,
+  showTripStops = false,
   kmFinalRegistrada = null,
 }: RouteSummaryModalProps) {
   const insets = useSafeAreaInsets();
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
-  const sections = useMemo(() => selectableWorkSegments ? workShiftSegmentDetails(routeCoordinates) : [],
-    [selectableWorkSegments, routeCoordinates]);
+  const sections = useMemo(() => (selectableWorkSegments || showTripStops) ? workShiftSegmentDetails(routeCoordinates) : [],
+    [selectableWorkSegments, showTripStops, routeCoordinates]);
+  const tripStops = useMemo(() => showTripStops ? sections.flatMap(section => section.stops) : [], [showTripStops, sections]);
   const [areaMode, setAreaMode] = useState(false);
   const areas = useMemo(() => areaMode ? workShiftArea(routeCoordinates) : [],
     [areaMode, routeCoordinates]);
@@ -320,9 +323,9 @@ export default function RouteSummaryModal({
                 ))}
                 {!areaMode && Marker && sections.flatMap((section, index) => section.stops.map((stop, stopIndex) => (
                   <Marker key={`stop-${index}-${stopIndex}`} coordinate={stop}
-                    title={`Possível parada · Trecho ${index + 1}`}
-                    description={`${Math.floor((stop.end - stop.start) / 60000)} min observados`}
-                    pinColor={colors.warning} onPress={() => setSelectedIndex(index)} />
+                    title={showTripStops ? 'Possível parada' : `Possível parada · Trecho ${index + 1}`}
+                    description={`${new Date(stop.start).toLocaleTimeString('pt-BR')}–${new Date(stop.end).toLocaleTimeString('pt-BR')} · ${Math.floor((stop.end - stop.start) / 60000)} min`}
+                    pinColor={colors.warning} onPress={selectableWorkSegments ? () => setSelectedIndex(index) : undefined} />
                 )))}
                 {!areaMode && Marker && displayCoords.length >= 1 && (
                   <Marker
@@ -360,7 +363,18 @@ export default function RouteSummaryModal({
             )}
           </View>
 
-          {!areaMode && sections.length > 0 && (
+          {tripStops.length > 0 && (
+            <View style={styles.kmInputCard}>
+              <Text style={styles.kmCardTitle}>Possíveis paradas</Text>
+              {tripStops.map((stop, index) => (
+                <Text key={index} style={styles.kmCardDesc}>
+                  {new Date(stop.start).toLocaleString('pt-BR')} – {new Date(stop.end).toLocaleTimeString('pt-BR')}
+                  {' · '}{Math.floor((stop.end - stop.start) / 60000)} min
+                </Text>
+              ))}
+            </View>
+          )}
+          {selectableWorkSegments && !areaMode && sections.length > 0 && (
             <View style={styles.kmInputCard}>
               <Text style={styles.kmCardTitle}>Trechos GPS</Text>
               <ScrollView horizontal>
