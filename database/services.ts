@@ -150,6 +150,7 @@ export interface ShiftSummary {
 }
 
 export interface ShiftRow {
+  work_activity?: string | null;
   id: number;
   start_time: string;
   end_time: string | null;
@@ -681,6 +682,7 @@ export async function insertShift(
     carFunction?: string;
     captureMode?: Exclude<CaptureMode, 'legacy'>;
     sessionKind?: SessionKind;
+    workActivity?: string;
   }
 ): Promise<number> {
   const db = await getDb();
@@ -688,7 +690,6 @@ export async function insertShift(
   const status = options?.status ?? 'completed';
   const routePolyline = options?.routePolyline ?? null;
   const carFunction = options?.carFunction ?? null;
-  // Chamadas de início do turno profissional ainda não passam options.
   const captureMode = options?.captureMode ?? 'manual';
   const sessionKind = options?.sessionKind ?? (status === 'pending' ? 'trip' : 'work_shift');
   const lifecycleState = 'recording';
@@ -709,11 +710,12 @@ export async function insertShift(
 
   const result = await db.runAsync(
     `INSERT INTO shifts (start_time, start_km, veiculo_id, vehicle_id, status, route_polyline,
-      car_function, capture_mode, session_kind, lifecycle_state)
-     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+      car_function, capture_mode, session_kind, lifecycle_state, work_activity)
+     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
      WHERE EXISTS (SELECT 1 FROM vehicles WHERE (? IS NULL OR id = ?) AND ${availableVehicle})`,
     [startTime, startKm, vehicleId, vehicleId, status, routePolyline, carFunction,
-      captureMode, sessionKind, lifecycleState, vehicleId, vehicleId]
+      captureMode, sessionKind, lifecycleState, sessionKind === 'work_shift' ? options?.workActivity?.trim() || null : null,
+      vehicleId, vehicleId]
   );
   if (!result.changes) throw new Error('Veículo indisponível na garagem.');
   if (vehicleId != null) {
