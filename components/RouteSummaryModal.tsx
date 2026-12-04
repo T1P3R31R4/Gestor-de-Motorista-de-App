@@ -296,6 +296,12 @@ export default function RouteSummaryModal({
                     } : undefined}
                   />
                 ))}
+                {Marker && sections.flatMap((section, index) => section.stops.map((stop, stopIndex) => (
+                  <Marker key={`stop-${index}-${stopIndex}`} coordinate={stop}
+                    title={`Possível parada · Trecho ${index + 1}`}
+                    description={`${Math.floor((stop.end - stop.start) / 60000)} min observados`}
+                    pinColor={colors.warning} onPress={() => setSelectedIndex(index)} />
+                )))}
                 {Marker && displayCoords.length >= 1 && (
                   <Marker
                     coordinate={{
@@ -348,6 +354,12 @@ export default function RouteSummaryModal({
               {selected && (
                 <View accessibilityLiveRegion="polite">
                   <Text style={styles.kmCardTitle}>Detalhes · {(selectedIndex ?? 0) + 1}</Text>
+                  {selected.stops.map(stop => (
+                    <Text key={stop.start} style={styles.kmCardDesc}>
+                      Possível parada · {Math.floor((stop.end - stop.start) / 60000)} min
+                      {' · '}{new Date(stop.start).toLocaleTimeString('pt-BR')}–{new Date(stop.end).toLocaleTimeString('pt-BR')}
+                    </Text>
+                  ))}
                   {selected.start !== undefined && selected.end !== undefined ? (
                     <Text style={styles.kmCardDesc}>
                       Início: {new Date(selected.start).toLocaleString('pt-BR')}{'\n'}

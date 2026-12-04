@@ -73,7 +73,7 @@ export default function IniciarDiaScreen() {
       logger.info({ context: 'IniciarDia.handleIniciar', message: 'Turno iniciado com sucesso.', extra: { shiftId } });
 
       try {
-        await locationTrackingService.startTracking(shiftId, kmInicialNum);
+        await locationTrackingService.startTracking(shiftId, kmInicialNum, [], 'work_shift');
       } catch (locErr) {
         logger.warn({ context: 'IniciarDia.handleIniciar', message: 'Não foi possível iniciar rastreamento GPS imediato', error: locErr });
       }

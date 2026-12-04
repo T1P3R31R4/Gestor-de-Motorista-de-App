@@ -95,6 +95,38 @@ export function analyzeRouteCoverage(points: unknown): RouteCoverage {
   return { segments, gapCount: segments.length - 1, longestGapSeconds, sparseEdges };
 }
 
+interface WorkShiftStop {
+  latitude: number;
+  longitude: number;
+  start: number;
+  end: number;
+}
+
+function stopsWithinSegment(points: RouteMapPoint[]): WorkShiftStop[] {
+  const stops: WorkShiftStop[] = [];
+  let candidate: WorkShiftStop | undefined;
+  function finish() {
+    if (candidate && candidate.end - candidate.start >= 120_000) stops.push(candidate);
+    candidate = undefined;
+  }
+
+  for (const point of points) {
+    const time = point.timestamp;
+    if (typeof time !== 'number' || !Number.isFinite(time) || time <= 0) {
+      finish();
+      continue;
+    }
+    if (candidate && (time <= candidate.end || time - candidate.end > 60_000 ||
+      calculateDistanceKm(candidate.latitude, candidate.longitude, point.latitude, point.longitude) > 0.025)) {
+      finish();
+    }
+    if (candidate) candidate.end = time;
+    else candidate = { latitude: point.latitude, longitude: point.longitude, start: time, end: time };
+  }
+  finish();
+  return stops;
+}
+
 /** Um trecho é uma sequência observada entre lacunas de cobertura. */
 export function workShiftSegmentDetails(points: unknown) {
   return analyzeRouteCoverage(points).segments.map(segment => {
@@ -105,6 +137,7 @@ export function workShiftSegmentDetails(points: unknown) {
       p.timestamp > 0 && (i === 0 || p.timestamp >= (segment[i - 1].timestamp ?? Infinity)));
     return {
       points: segment,
+      stops: stopsWithinSegment(segment),
       distanceKm: measuredRouteDistanceKm(segment),
       start: timed ? first : undefined,
       end: timed ? last : undefined,
