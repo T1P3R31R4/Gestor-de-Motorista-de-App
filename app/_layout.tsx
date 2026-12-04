@@ -207,6 +207,9 @@ export default function RootLayout() {
       if (response?.actionIdentifier === Notifications.DEFAULT_ACTION_IDENTIFIER &&
           response.notification.request.content.data?.screen === 'pending-shifts') {
         router.replace('/');
+        if (response.notification.request.content.data.type === 'trip-daily-pending-review') {
+          void Notifications.clearLastNotificationResponseAsync().catch(() => {});
+        }
       }
     };
     const subscription = Notifications.addNotificationResponseReceivedListener(openIfPending);
