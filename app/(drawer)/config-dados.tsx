@@ -133,7 +133,7 @@ export default function ConfigDadosScreen() {
   const handleCarregarMock = () => {
     Alert.alert(
       'Carregar Dados Simulados',
-      'Esta ação substitui todos os dados atuais por uma simulação realista de 6 meses com 3 veículos (Carro Elétrico de Passeio, Carro a Gasolina de Trabalho e Motocicleta de Passeio).',
+      'Substitui os dados deste aparelho por seis meses de demonstração até hoje. Para guardar a base atual, exporte um backup antes de continuar.',
       [
         { text: 'Cancelar', style: 'cancel' },
         {
@@ -284,7 +284,7 @@ export default function ConfigDadosScreen() {
           </Text>
         </TouchableOpacity>
         <Text style={styles.actionDesc}>
-          Popula o aplicativo com 6 meses de dados de teste (Uber/99/Passeio) para visualização rápida.
+          Seis meses até hoje. Onix de passageiros, Dolphin de passageiros e entregas, e moto de passeio. Inclui turnos, mapas, pendências, manutenção e recargas.
         </Text>
       </View>
     </ScrollView>
