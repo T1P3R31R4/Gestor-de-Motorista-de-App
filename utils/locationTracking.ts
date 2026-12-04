@@ -108,7 +108,7 @@ class LocationTrackingService {
     });
   }
 
-  public async startTracking(shiftId: number, startKm: number, initialPoints: LocationPoint[] = [], kind: 'trip' | 'work_shift' = 'trip'): Promise<void> {
+  public async startTracking(shiftId: number, startKm: number, initialPoints: LocationPoint[] = [], kind: 'trip' | 'work_shift' | 'manual_trip' = 'trip'): Promise<void> {
     if (this.state.isTracking) {
       if (this.state.shiftId === shiftId) {
         logger.info({ context: 'LocationTracking.start', message: 'Rastreamento já ativo para este turno.' });
@@ -156,7 +156,7 @@ class LocationTrackingService {
       {
         accuracy: Location.Accuracy.High,
         timeInterval: 4000, // Intervalo equilibrado para precisão e bateria
-        distanceInterval: kind === 'work_shift' ? 0 : 10,
+        distanceInterval: kind === 'trip' ? 10 : 0,
       },
       (location) => this.handleLocationUpdate(location, kind)
     );
@@ -168,7 +168,7 @@ class LocationTrackingService {
     }, 30000); // Checa a cada 30 segundos
   }
 
-  private handleLocationUpdate(location: Location.LocationObject, kind: 'trip' | 'work_shift') {
+  private handleLocationUpdate(location: Location.LocationObject, kind: 'trip' | 'work_shift' | 'manual_trip') {
     if (!this.state.isTracking || this.isStopping) return;
 
     // Mesma interpretação de latitude/longitude, accuracy, velocidade e
@@ -213,7 +213,7 @@ class LocationTrackingService {
     const shouldAddPoint = !lastPoint ||
       distanceFromStored >= MIN_DISTANCE_RECORD_KM ||
       (this.wasMoving && !isMoving) ||
-      (kind === 'work_shift' && !isMoving && timestamp - lastPoint.timestamp >= 30_000);
+      (kind !== 'trip' && !isMoving && timestamp - lastPoint.timestamp >= 30_000);
     this.wasMoving = isMoving;
 
     if (shouldAddPoint) {

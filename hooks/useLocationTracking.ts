@@ -17,7 +17,7 @@ export function useLocationTracking() {
 
   return {
     ...trackingState,
-    startTracking: (shiftId: number, startKm: number, initialPoints?: LocationPoint[], kind?: 'trip' | 'work_shift') =>
+    startTracking: (shiftId: number, startKm: number, initialPoints?: LocationPoint[], kind?: 'trip' | 'work_shift' | 'manual_trip') =>
       locationTrackingService.startTracking(shiftId, startKm, initialPoints, kind),
     stopTracking: () => locationTrackingService.stopTracking(),
   };

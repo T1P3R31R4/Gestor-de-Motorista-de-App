@@ -1,6 +1,7 @@
 import DashboardCard from '@/components/DashboardCard';
 import PendingShiftsAlert from '@/components/PendingShiftsAlert';
-import RouteSummaryModal, { RouteCoordinate, sanitizeRouteCoordinates } from '@/components/RouteSummaryModal';
+import { measuredRouteDistanceKm, readWorkShiftRoute, workShiftRoute, type RouteMapPoint } from '@/utils/trackingRoute';
+import RouteSummaryModal from '@/components/RouteSummaryModal';
 import { colors } from '@/constants/AppColors';
 import { canResumeManually } from '@/utils/trackingSession';
 import { useData } from '@/contexts/DataContext';
@@ -14,7 +15,7 @@ import {
   MaintenanceReminder,
 } from '@/database/services';
 import { useLocationTracking } from '@/hooks/useLocationTracking';
-import { calculateDistanceKm, locationTrackingService, LocationPoint } from '@/utils/locationTracking';
+import { locationTrackingService, LocationPoint } from '@/utils/locationTracking';
 import { logger } from '@/utils/logger';
 import { computeMaintenanceForecast } from '@/utils/maintenanceForecast';
 import { requestCascadingTrackingPermissions } from '@/utils/trackingPermissions';
@@ -77,7 +78,7 @@ function DashboardPasseio() {
   const [summaryModalVisible, setSummaryModalVisible] = useState(false);
   const [summaryKmInicial, setSummaryKmInicial] = useState(0);
   const [summaryDistanciaGps, setSummaryDistanciaGps] = useState(0);
-  const [summaryCoordinates, setSummaryCoordinates] = useState<RouteCoordinate[]>([]);
+  const [summaryCoordinates, setSummaryCoordinates] = useState<RouteMapPoint[]>([]);
   const [isSavingSummary, setIsSavingSummary] = useState(false);
   // Evita dupla finalização e reativação pelo useFocusEffect enquanto salva.
   const isFinalizingRef = useRef(false);
@@ -102,7 +103,7 @@ function DashboardPasseio() {
                   if (Array.isArray(parsed)) existingPoints = parsed;
                 } catch {}
               }
-              void startTracking(openShift.id, openShift.start_km, existingPoints)
+              void startTracking(openShift.id, openShift.start_km, existingPoints, 'manual_trip')
                 .then(() => startManualBackgroundTrackingService(openShift.id))
                 .catch((err) => logger.warn({ context: 'DashboardPasseio.resume', message: 'Não foi possível retomar segundo plano', error: err }));
             }
@@ -202,7 +203,7 @@ function DashboardPasseio() {
       setActiveShiftPasseioId(shiftId);
       setStartModalVisible(false);
       // Mantém atualização na tela e persiste batches pelo serviço Android.
-      await startTracking(shiftId, kmNum);
+      await startTracking(shiftId, kmNum, [], 'manual_trip');
       try {
         await startManualBackgroundTrackingService(shiftId);
       } catch (backgroundError) {
@@ -229,7 +230,7 @@ function DashboardPasseio() {
     try {
       // 1. Captura snapshot da gravação ANTES de resetar o serviço
       const snapshot = locationTrackingService.getState();
-      let pointsToUse = snapshot.points;
+      let pointsToUse: RouteMapPoint[] = snapshot.points;
       let distToUse = snapshot.distanceKm;
 
       logger.info({
@@ -247,17 +248,9 @@ function DashboardPasseio() {
           });
           const shift = await getShiftById(currentShiftId);
           if (shift?.route_polyline) {
-            const parsed = JSON.parse(shift.route_polyline);
-            if (Array.isArray(parsed) && parsed.length > 0) {
-              pointsToUse = sanitizeRouteCoordinates(parsed) as any;
-              for (let i = 1; i < pointsToUse.length; i++) {
-                distToUse += calculateDistanceKm(
-                  pointsToUse[i - 1].latitude,
-                  pointsToUse[i - 1].longitude,
-                  pointsToUse[i].latitude,
-                  pointsToUse[i].longitude
-                );
-              }
+            pointsToUse = readWorkShiftRoute(shift.route_polyline);
+            if (pointsToUse.length) {
+              distToUse = measuredRouteDistanceKm(pointsToUse, true);
               logger.info({
                 context: 'handleFinalizarDeslocamento',
                 message: `Resgatados ${pointsToUse.length} pontos válidos do SQLite.`,
@@ -277,15 +270,15 @@ function DashboardPasseio() {
       // mesclando as amostras persistidas com o histórico em primeiro plano.
       await stopManualBackgroundTrackingService();
       const stopResult = await locationTrackingService.stopTracking();
-      pointsToUse = stopResult.points;
-      distToUse = stopResult.distanceKm;
+      if (stopResult.points.length) pointsToUse = stopResult.points;
+      distToUse = measuredRouteDistanceKm(pointsToUse, true);
       // Volta a monitorar viagens automáticas, se o usuário habilitou o recurso.
       void syncGhostTrackingState().catch((err) => logger.warn({
         context: 'DashboardPasseio.stop', message: 'Não foi possível retomar monitoramento automático', error: err,
       }));
 
       // Sanitiza lista final de coordenadas para o modal
-      const sanitizedFinalCoords = sanitizeRouteCoordinates(pointsToUse);
+      const sanitizedFinalCoords = workShiftRoute(pointsToUse);
       const currentStartKm = snapshot.startKm || dados.kmAtual || veiculoAtivo?.km_atual || 0;
 
       // 4. Define os estados do modal com garantia de dados limpos
@@ -324,7 +317,7 @@ function DashboardPasseio() {
     try {
       // Sanitização defensiva da rota antes de serializar para o SQLite
       let routeJson: string | undefined = undefined;
-      const cleanPoints = sanitizeRouteCoordinates(summaryCoordinates);
+      const cleanPoints = workShiftRoute(summaryCoordinates);
       if (cleanPoints.length > 0) {
         try {
           routeJson = JSON.stringify(cleanPoints);
