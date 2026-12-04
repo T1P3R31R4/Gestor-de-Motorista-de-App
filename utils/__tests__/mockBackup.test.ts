@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'fs';
 import path from 'path';
-import { validateBackupOrThrow, BACKUP_VERSION } from '@/utils/backupValidation';
+import { validateBackupOrThrow, BACKUP_VERSION, SUPPORTED_BACKUP_VERSIONS } from '@/utils/backupValidation';
 
 describe('Mock Backup Simulation', () => {
   it('validates the generated 3-vehicles 6-months mock backup against system schema', () => {
@@ -12,7 +12,12 @@ describe('Mock Backup Simulation', () => {
     const parsed = JSON.parse(content);
 
     const validated = validateBackupOrThrow(parsed);
-    expect(validated.version).toBe(BACKUP_VERSION);
+    // Este mock foi gerado na V6 e deve continuar importável na V7.
+    expect(parsed.version).toBe(6);
+    expect(BACKUP_VERSION).toBe(7);
+    expect(SUPPORTED_BACKUP_VERSIONS).toContain(parsed.version);
+    expect(validated.version).toBe(6);
+    expect(validated.tables.trip_gps_retention).toEqual([]);
     expect(validated.tables.vehicles.length).toBe(3);
 
     // Checar veículos
