@@ -1,3 +1,4 @@
+import { getTripReminderPreferences } from '@/database/tripReminderPreferences';
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 
@@ -32,6 +33,11 @@ export async function clearTripNotices(shiftId: number): Promise<void> {
 
 export async function showTripNotice(shiftId: number, kind: TripNoticeKind): Promise<void> {
   await clearTripNotices(shiftId);
+  // Preferencia do usuario: a viagem fica pendente no SQLite sem alerta individual.
+  if (kind === 'ghost_trip_pending') {
+    const prefs = await getTripReminderPreferences();
+    if (prefs.pendingNoticeMode === 'silent') return;
+  }
   const details = kind === 'ghost_trip_detected'
     ? { title: 'Deslocamento detectado', body: 'Deseja registrar este deslocamento?', categoryIdentifier: 'CATEGORY_DETECTED_TRIP' }
     : kind === 'ghost_trip_active'

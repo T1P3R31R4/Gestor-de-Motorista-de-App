@@ -15,6 +15,7 @@ import { ensureDatabaseInitialized } from '@/database/initialize';
 import { getOnboardingStatus } from '@/database/services';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { logger } from '@/utils/logger';
+import { synchronizeTripDailyReminder } from '@/utils/tripReminderScheduler';
 import { configureTelemetry } from '@/utils/telemetry';
 import {
   setupNotificationCategories,
@@ -184,6 +185,21 @@ export default function RootLayout() {
     return () => subscription.remove();
   }, [dbReady, onboardingComplete]);
 
+  // E7A: reconcilia o lembrete ja autorizado, sem solicitar permissao no boot.
+  useEffect(() => {
+    if (!dbReady || onboardingComplete !== true) return;
+    const synchronize = () => {
+      void synchronizeTripDailyReminder().catch((error) => {
+        logger.warn({ context: 'RootLayout.dailyTripReminder', message: 'Nao foi possivel sincronizar lembrete diario.', error });
+      });
+    };
+    synchronize();
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') synchronize();
+    });
+    return () => subscription.remove();
+  }, [dbReady, onboardingComplete]);
+
   // Abrir a notificação de pendência leva ao painel onde a classificação está.
   useEffect(() => {
     if (!dbReady || onboardingComplete !== true) return;
@@ -191,6 +207,9 @@ export default function RootLayout() {
       if (response?.actionIdentifier === Notifications.DEFAULT_ACTION_IDENTIFIER &&
           response.notification.request.content.data?.screen === 'pending-shifts') {
         router.replace('/');
+        if (response.notification.request.content.data.type === 'trip-daily-pending-review') {
+          void Notifications.clearLastNotificationResponseAsync().catch(() => {});
+        }
       }
     };
     const subscription = Notifications.addNotificationResponseReceivedListener(openIfPending);

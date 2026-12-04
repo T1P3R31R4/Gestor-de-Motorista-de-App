@@ -17,7 +17,7 @@ interface ConfigCategory {
   subtitle: string;
   icon: keyof typeof Ionicons.glyphMap;
   iconColor: string;
-  route: '/(drawer)/config-conta' | '/(drawer)/config-rastreamento' | '/(drawer)/config-dados' | '/(drawer)/config-geral' | '/(drawer)/config-seguranca';
+  route: '/(drawer)/config-conta' | '/(drawer)/config-rastreamento' | '/(drawer)/config-dados' | '/(drawer)/config-notificacoes' | '/(drawer)/config-geral' | '/(drawer)/config-seguranca';
 }
 
 const CATEGORIES: ConfigCategory[] = [
@@ -36,6 +36,14 @@ const CATEGORIES: ConfigCategory[] = [
     icon: 'navigate-circle-outline',
     iconColor: colors.accentGold,
     route: '/(drawer)/config-rastreamento',
+  },
+  {
+    id: 'notificacoes',
+    title: 'Notificações e Pendências',
+    subtitle: 'Avisos de viagens e lembrete diário configurável',
+    icon: 'notifications-outline',
+    iconColor: colors.accentBlue,
+    route: '/(drawer)/config-notificacoes',
   },
   {
     id: 'dados',
