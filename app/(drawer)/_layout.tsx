@@ -97,6 +97,11 @@ function CustomDrawerContent(props: any) {
       icon: 'navigate-circle-outline' as const,
     },
     {
+      name: 'config-notificacoes',
+      label: 'Notificações e Pendências',
+      icon: 'notifications-outline' as const,
+    },
+    {
       name: 'config-privacidade',
       label: 'Privacidade e Histórico',
       icon: 'lock-closed-outline' as const,
@@ -359,6 +364,15 @@ export default function DrawerLayout() {
           options={{
             drawerLabel: 'Rastreamento',
             headerTitle: 'Rastreamento',
+            drawerItemStyle: { display: 'none' },
+          }}
+        />
+
+        <Drawer.Screen
+          name="config-notificacoes"
+          options={{
+            drawerLabel: 'Notificações e Pendências',
+            headerTitle: 'Notificações e Pendências',
             drawerItemStyle: { display: 'none' },
           }}
         />

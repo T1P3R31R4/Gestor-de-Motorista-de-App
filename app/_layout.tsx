@@ -15,6 +15,7 @@ import { ensureDatabaseInitialized } from '@/database/initialize';
 import { getOnboardingStatus } from '@/database/services';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { logger } from '@/utils/logger';
+import { synchronizeTripDailyReminder } from '@/utils/tripReminderScheduler';
 import { configureTelemetry } from '@/utils/telemetry';
 import {
   setupNotificationCategories,
@@ -180,6 +181,21 @@ export default function RootLayout() {
     check();
     const subscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') check();
+    });
+    return () => subscription.remove();
+  }, [dbReady, onboardingComplete]);
+
+  // E7A: reconcilia o lembrete ja autorizado, sem solicitar permissao no boot.
+  useEffect(() => {
+    if (!dbReady || onboardingComplete !== true) return;
+    const synchronize = () => {
+      void synchronizeTripDailyReminder().catch((error) => {
+        logger.warn({ context: 'RootLayout.dailyTripReminder', message: 'Nao foi possivel sincronizar lembrete diario.', error });
+      });
+    };
+    synchronize();
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') synchronize();
     });
     return () => subscription.remove();
   }, [dbReady, onboardingComplete]);
