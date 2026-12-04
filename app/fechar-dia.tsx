@@ -237,7 +237,7 @@ export default function FecharDiaScreen() {
           const shift = await getShiftById(shiftId);
           const last = locationTrackingService.getLastFinishedTrip();
           if (shift && !shift.end_time && last?.shiftId === shiftId) {
-            await locationTrackingService.startTracking(shiftId, shift.start_km, last.points);
+            await locationTrackingService.startTracking(shiftId, shift.start_km, last.points, 'work_shift');
           }
         } catch (resumeError) {
           logger.warn({ context: 'FecharDia', message: 'Falha ao retomar GPS após erro de fechamento.', error: resumeError });

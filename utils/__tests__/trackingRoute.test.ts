@@ -148,3 +148,21 @@ describe('piloto v6.3 - trechos de geometria incerta', () => {
     expect(coverage.sparseEdges).toHaveLength(0);
   });
 });
+
+describe('possíveis paradas de um turno', () => {
+  const sample = (seconds: number, meters = 0) => ({
+    latitude: -31 + meters / 111320, longitude: -52, timestamp: 1000 + seconds * 1000,
+  });
+  it('mantém duas permanências observadas no mesmo trecho de trabalho', () => {
+    const points = [sample(0), sample(30, 4), sample(60, 2), sample(90), sample(120),
+      sample(130, 70), sample(160, 71), sample(190, 72), sample(220, 73), sample(250, 72)];
+    const sections = workShiftSegmentDetails(points);
+    expect(sections).toHaveLength(1);
+    expect(sections[0].stops.map(s => s.end - s.start)).toEqual([120000, 120000]);
+  });
+  it('descarta pausas curtas e intervalos sem observação', () => {
+    const points = [sample(0), sample(30), sample(100), sample(130), sample(160)];
+    expect(workShiftSegmentDetails(points)[0].stops).toEqual([]);
+    expect(workShiftSegmentDetails([{ latitude: -31, longitude: -52 }])[0].stops).toEqual([]);
+  });
+});

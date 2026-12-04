@@ -800,7 +800,7 @@ function DashboardTrabalho() {
                 if (Array.isArray(parsed)) existingPoints = parsed;
               } catch {}
             }
-            void startTracking(openShift.id, openShift.start_km, existingPoints).catch(() => {});
+            void startTracking(openShift.id, openShift.start_km, existingPoints, 'work_shift').catch(() => {});
           }
         }).catch(() => {});
       }
