@@ -97,6 +97,11 @@ function CustomDrawerContent(props: any) {
       icon: 'navigate-circle-outline' as const,
     },
     {
+      name: 'config-privacidade',
+      label: 'Privacidade e Histórico',
+      icon: 'lock-closed-outline' as const,
+    },
+    {
       name: 'config-dados',
       label: 'Backup e Dados',
       icon: 'cloud-outline' as const,
@@ -354,6 +359,15 @@ export default function DrawerLayout() {
           options={{
             drawerLabel: 'Rastreamento',
             headerTitle: 'Rastreamento',
+            drawerItemStyle: { display: 'none' },
+          }}
+        />
+
+        <Drawer.Screen
+          name="config-privacidade"
+          options={{
+            drawerLabel: 'Privacidade e Histórico',
+            headerTitle: 'Privacidade e Histórico',
             drawerItemStyle: { display: 'none' },
           }}
         />

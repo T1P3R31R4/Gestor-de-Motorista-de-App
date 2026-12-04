@@ -1,6 +1,26 @@
 /** Política padrão de retenção, sem dependência do Android/SQLite. */
 export const RAW_GPS_RETENTION_DAYS = 30;
 export const MAP_ROUTE_RETENTION_MONTHS = 12;
+/** Apenas prazos iguais ou inferiores aos limites aprovados no PD2. */
+export const RAW_RETENTION_OPTIONS_DAYS = [7, 15, 30] as const;
+export const ROUTE_RETENTION_OPTIONS_MONTHS = [3, 6, 12] as const;
+export interface TripRetentionPreferences { rawDays: number; routeMonths: number }
+export const DEFAULT_TRIP_RETENTION_PREFERENCES: TripRetentionPreferences = {
+  rawDays: RAW_GPS_RETENTION_DAYS,
+  routeMonths: MAP_ROUTE_RETENTION_MONTHS,
+};
+export function isValidTripRetentionPreferences(value: TripRetentionPreferences): boolean {
+  return RAW_RETENTION_OPTIONS_DAYS.some((n) => n === value.rawDays) &&
+    ROUTE_RETENTION_OPTIONS_MONTHS.some((n) => n === value.routeMonths);
+}
+export function parseTripRetentionPreferences(rawDays: string | undefined, routeMonths: string | undefined): TripRetentionPreferences {
+  const raw = Number(rawDays);
+  const route = Number(routeMonths);
+  return {
+    rawDays: RAW_RETENTION_OPTIONS_DAYS.some((n) => n === raw) ? raw : RAW_GPS_RETENTION_DAYS,
+    routeMonths: ROUTE_RETENTION_OPTIONS_MONTHS.some((n) => n === route) ? route : MAP_ROUTE_RETENTION_MONTHS,
+  };
+}
 
 const DAY_MS = 86_400_000;
 
@@ -17,12 +37,16 @@ export function addUtcMonths(iso: string, months: number): string {
   return first.toISOString();
 }
 
-export function tripRetentionDeadlines(classifiedAtIso: string): { rawExpiresAt: string; routeExpiresAt: string } {
+export function tripRetentionDeadlines(
+  classifiedAtIso: string,
+  preferences: TripRetentionPreferences = DEFAULT_TRIP_RETENTION_PREFERENCES,
+): { rawExpiresAt: string; routeExpiresAt: string } {
+  if (!isValidTripRetentionPreferences(preferences)) throw new Error('Preferências de retenção inválidas.');
   const startMs = Date.parse(classifiedAtIso);
   if (!Number.isFinite(startMs)) throw new Error('Data de classificação inválida.');
   return {
-    rawExpiresAt: new Date(startMs + RAW_GPS_RETENTION_DAYS * DAY_MS).toISOString(),
-    routeExpiresAt: addUtcMonths(classifiedAtIso, MAP_ROUTE_RETENTION_MONTHS),
+    rawExpiresAt: new Date(startMs + preferences.rawDays * DAY_MS).toISOString(),
+    routeExpiresAt: addUtcMonths(classifiedAtIso, preferences.routeMonths),
   };
 }
 
