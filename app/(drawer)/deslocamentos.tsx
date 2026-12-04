@@ -62,7 +62,7 @@ export default function DeslocamentosScreen() {
       const [nextRows, count, nextVehicles] = await Promise.all([
         getTripHistoryPage(selectedFilter, PAGE_SIZE, 0),
         getTripHistoryCount(selectedFilter),
-        listVehicles(),
+        listVehicles(true),
       ]);
       setRows(nextRows);
       setTotal(count);

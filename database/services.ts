@@ -1,3 +1,4 @@
+import { WORK_ACTIVITIES_KEY, readWorkActivities } from '@/utils/workActivities';
 import {
   getMaintenancePlan,
   inferItemCodeFromTitle,
@@ -285,13 +286,15 @@ async function getDb() {
   return getDatabase();
 }
 
+// A marca em settings acompanha o backup V7 e preserva o ID do veículo no histórico.
+const availableVehicle = "NOT EXISTS (SELECT 1 FROM settings WHERE key = 'garage_removed_' || vehicles.id)";
+const preferredVehicle = "ORDER BY (id = COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'active_vehicle_id'), -1)) DESC, id LIMIT 1";
+
 async function resolveVehicleId(explicit?: number | null): Promise<number | null> {
   if (explicit != null && Number.isFinite(explicit)) return explicit;
-  const map = await getAllSettings();
-  const parsed = parseInt(map.active_vehicle_id ?? '', 10);
-  if (Number.isFinite(parsed)) return parsed;
   const db = await getDb();
-  const first = await db.getFirstAsync<{ id: number }>('SELECT id FROM vehicles ORDER BY id ASC LIMIT 1');
+  const first = await db.getFirstAsync<{ id: number }>(
+    `SELECT id FROM vehicles WHERE ${availableVehicle} ${preferredVehicle}`);
   return first?.id ?? null;
 }
 
@@ -336,9 +339,9 @@ export async function estimateDailyKm(veiculoId: number, carFunction?: string | 
   return carFunction === 'passeio' ? 30 : 80;
 }
 
-export async function listVehicles(): Promise<VehicleRow[]> {
+export async function listVehicles(includeRemoved = false): Promise<VehicleRow[]> {
   const db = await getDb();
-  return db.getAllAsync<VehicleRow>('SELECT * FROM vehicles ORDER BY id ASC');
+  return db.getAllAsync<VehicleRow>(`SELECT * FROM vehicles ${includeRemoved ? '' : 'WHERE ' + availableVehicle} ORDER BY id ASC`);
 }
 
 export async function getVehicleById(id: number): Promise<VehicleRow | null> {
@@ -356,7 +359,30 @@ export async function getActiveVehicle(): Promise<VehicleRow | null> {
 }
 
 export async function setActiveVehicle(id: number): Promise<void> {
-  await saveSetting('active_vehicle_id', String(id));
+  const db = await getDb();
+  const result = await db.runAsync(
+    `INSERT OR REPLACE INTO settings (key, value)
+     SELECT 'active_vehicle_id', CAST(id AS TEXT) FROM vehicles WHERE id = ? AND ${availableVehicle}`, [id]);
+  if (!result.changes) throw new Error('Veículo indisponível na garagem.');
+}
+
+export async function removeGarageVehicle(id: number): Promise<void> {
+  const db = await getDb();
+  await db.withExclusiveTransactionAsync(async (txn) => {
+    const open = await txn.getFirstAsync<{ id: number }>(
+      `SELECT id FROM shifts WHERE end_time IS NULL AND lifecycle_state = 'recording'
+       AND (veiculo_id = ? OR vehicle_id = ?) LIMIT 1`, [id, id]);
+    if (open) throw new Error('Finalize o turno ou deslocamento deste veículo antes de excluí-lo.');
+    await txn.runAsync(
+      "INSERT OR IGNORE INTO settings (key, value) SELECT 'garage_removed_' || id, '1' FROM vehicles WHERE id = ?", [id]);
+    const next = await txn.getFirstAsync<{ id: number }>(
+      `SELECT id FROM vehicles WHERE ${availableVehicle} ${preferredVehicle}`);
+    if (next) {
+      await txn.runAsync("INSERT OR REPLACE INTO settings (key, value) VALUES ('active_vehicle_id', ?)", [String(next.id)]);
+    } else {
+      await txn.runAsync("DELETE FROM settings WHERE key = 'active_vehicle_id'");
+    }
+  });
 }
 
 export async function seedMaintenancePlanForVehicle(
@@ -556,6 +582,12 @@ export async function saveOnboardingAndStart(data: {
       await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['work_platforms', data.workPlatforms]);
     }
 
+    if (data.carFunction === 'trabalho') {
+      const activities = readWorkActivities(data.workPlatforms);
+      await db.runAsync('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)',
+        [WORK_ACTIVITIES_KEY, JSON.stringify(activities)]);
+    }
+
     const lastKmByCode: Record<string, number> = {};
     if (data.manutencao?.length) {
       for (const m of data.manutencao) {
@@ -678,10 +710,12 @@ export async function insertShift(
   const result = await db.runAsync(
     `INSERT INTO shifts (start_time, start_km, veiculo_id, vehicle_id, status, route_polyline,
       car_function, capture_mode, session_kind, lifecycle_state)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+     WHERE EXISTS (SELECT 1 FROM vehicles WHERE (? IS NULL OR id = ?) AND ${availableVehicle})`,
     [startTime, startKm, vehicleId, vehicleId, status, routePolyline, carFunction,
-      captureMode, sessionKind, lifecycleState]
+      captureMode, sessionKind, lifecycleState, vehicleId, vehicleId]
   );
+  if (!result.changes) throw new Error('Veículo indisponível na garagem.');
   if (vehicleId != null) {
     await bumpVehicleOdometer(vehicleId, startKm);
   }
@@ -2367,7 +2401,7 @@ export async function importDatabaseBackup(backupJson: string): Promise<void> {
 export async function getTrackingAutoEnabled(): Promise<boolean> {
   const db = await getDb();
   const row = await db.getFirstAsync<{ value: string }>(
-    "SELECT value FROM settings WHERE key = 'tracking_auto_enabled'"
+    `SELECT value FROM settings WHERE key = 'tracking_auto_enabled' AND EXISTS (SELECT 1 FROM vehicles WHERE ${availableVehicle})`
   );
   return row?.value === '1';
 }
