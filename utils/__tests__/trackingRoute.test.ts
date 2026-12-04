@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { calculateDistanceKm, downsampleCoordinates } from '../distance';
-import { analyzeRouteCoverage, displayRouteSegments, measuredRouteDistanceKm, mergeTrackedRoutePoints } from '../trackingRoute';
+import { workShiftRoute, readWorkShiftRoute, analyzeRouteCoverage, displayRouteSegments, measuredRouteDistanceKm, mergeTrackedRoutePoints } from '../trackingRoute';
 
 const point = (latitude: number, longitude: number, timestamp: number) => ({
   latitude, longitude, timestamp, speed: 35,
@@ -62,6 +62,16 @@ describe('cobertura GPS e traçado sem conexões fictícias', () => {
   const b = point(-31.770, -52.339, 110_000);
   const c = point(-31.770, -52.335, 170_000);
   const d = point(-31.769, -52.335, 180_000);
+
+  it('preserva a lacuna e a distância ao reabrir o turno salvo', () => {
+    const reopened = readWorkShiftRoute(JSON.stringify(workShiftRoute([a, b, c, d])));
+    expect(reopened.map(p => p.timestamp)).toEqual([a.timestamp, b.timestamp, c.timestamp, d.timestamp]);
+    expect(displayRouteSegments(reopened).segments.map(s => s.length)).toEqual([2, 2]);
+    const expected = measuredRouteDistanceKm([a, b]) + measuredRouteDistanceKm([c, d]);
+    expect(measuredRouteDistanceKm(reopened, true)).toBeCloseTo(expected, 8);
+    expect(readWorkShiftRoute('{')).toEqual([]);
+    expect(workShiftRoute([{ latitude: -31, longitude: -52 }])).toEqual([{ latitude: -31, longitude: -52 }]);
+  });
 
   it('interrompe polyline quando há lacuna temporal e espacial relevante', () => {
     const coverage = analyzeRouteCoverage([a, b, c, d]);

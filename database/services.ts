@@ -1,3 +1,5 @@
+import { summarizeFinancialShifts, type FinancialShiftRow, type ShiftSummary } from '@/utils/financialShifts';
+export type { ShiftSummary } from '@/utils/financialShifts';
 import { WORK_ACTIVITIES_KEY, readWorkActivities } from '@/utils/workActivities';
 import {
   getMaintenancePlan,
@@ -139,14 +141,6 @@ export interface HeatmapInsight {
   bestAvgPerHour: number;
   worstAvgPerHour: number;
   insightText: string;
-}
-
-export interface ShiftSummary {
-  id: number;
-  date: string;
-  amount: number;
-  platforms: string | null;
-  details: string;
 }
 
 export interface ShiftRow {
@@ -746,10 +740,11 @@ export async function mergeShiftRoutePoints(
     const row = await txn.getFirstAsync<{
       route_polyline: string | null;
       end_time: string | null;
+      session_kind: string;
       status: string | null;
       lifecycle_state: string | null;
-    }>('SELECT route_polyline, end_time, status, lifecycle_state FROM shifts WHERE id = ?', [shiftId]);
-    if (!row || row.end_time !== null || row.lifecycle_state !== 'recording' || row.status === 'discarded' || row.status === 'completed') {
+    }>('SELECT route_polyline, end_time, session_kind, status, lifecycle_state FROM shifts WHERE id = ?', [shiftId]);
+    if (!row || row.end_time !== null || row.lifecycle_state !== 'recording' || row.status === 'discarded' || (row.status === 'completed' && row.session_kind !== 'work_shift')) {
       throw new Error(`Deslocamento #${shiftId} não está aberto para gravar rota.`);
     }
     let existing: unknown = [];
@@ -1281,17 +1276,12 @@ export async function closeShiftWithRides(
   const db = await getDb();
   await db.execAsync('BEGIN TRANSACTION;');
   try {
-    if (routePolyline) {
-      await db.runAsync(
-        "UPDATE shifts SET end_time = ?, end_km = ?, status = 'completed', lifecycle_state = 'completed', route_polyline = ? WHERE id = ?",
-        [endTime, endKm, routePolyline, shiftId]
-      );
-    } else {
-      await db.runAsync(
-        "UPDATE shifts SET end_time = ?, end_km = ?, status = 'completed', lifecycle_state = 'completed' WHERE id = ?",
-        [endTime, endKm, shiftId]
-      );
-    }
+    const result = await db.runAsync(
+      `UPDATE shifts SET end_time = ?, end_km = ?, status = 'completed', lifecycle_state = 'completed',
+         route_polyline = COALESCE(?, route_polyline) WHERE id = ? AND end_time IS NULL`,
+      [endTime, endKm, routePolyline ?? null, shiftId]
+    );
+    if (!result.changes) throw new Error('Turno já encerrado ou indisponível.');
     const shift = await db.getFirstAsync<{ veiculo_id: number | null }>('SELECT veiculo_id FROM shifts WHERE id = ?', [shiftId]);
     if (shift?.veiculo_id) await bumpVehicleOdometer(shift.veiculo_id, endKm);
 
@@ -1823,16 +1813,19 @@ export async function getFinancialDataByMonth(mesAlvo: string, veiculoId?: numbe
   const db = await getDb();
   const vehicleId = await resolveVehicleId(veiculoId);
 
-  const shifts = await db.getAllAsync<ShiftSummary & { platforms: string | null }>(`
-    SELECT s.id, s.start_time as date,
-    (SELECT SUM(amount) FROM rides WHERE shift_id = s.id) as amount,
-    (SELECT GROUP_CONCAT(DISTINCT platform) FROM rides WHERE shift_id = s.id) as platforms,
-    (s.end_km - s.start_km) || 'km • ' || (SELECT COUNT(*) FROM rides WHERE shift_id = s.id) || ' viagens' as details
-    FROM shifts s
+  const rows = await db.getAllAsync<FinancialShiftRow>(`
+    SELECT s.id, s.start_time AS date, s.work_activity AS activity, s.session_kind AS kind,
+      s.end_km - s.start_km AS distance, r.platform,
+      COALESCE(SUM(r.amount), 0) AS amount,
+      SUM(CASE WHEN r.id IS NULL THEN 0 ELSE COALESCE(r.ride_count, 1) END) AS quantity
+    FROM shifts s LEFT JOIN rides r ON r.shift_id = s.id
     WHERE s.end_time IS NOT NULL AND s.lifecycle_state <> 'discarded'
       AND strftime('%Y-%m', s.start_time, 'localtime') = ?
       AND (? IS NULL OR s.veiculo_id = ?)
+    GROUP BY s.id, r.platform
+    ORDER BY s.start_time DESC, s.id DESC, r.platform
   `, [mesAlvo, vehicleId, vehicleId]);
+  const shifts = summarizeFinancialShifts(rows);
 
   const expenses = await db.getAllAsync<ExpenseForExtract>(`
     SELECT id, date, amount, category as description, description as details, is_personal

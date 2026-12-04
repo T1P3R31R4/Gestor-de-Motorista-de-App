@@ -1,5 +1,5 @@
 import BaseModal from '@/components/BaseModal';
-import RouteSummaryModal, { sanitizeRouteCoordinates } from '@/components/RouteSummaryModal';
+import RouteSummaryModal from '@/components/RouteSummaryModal';
 import { colors } from '@/constants/AppColors';
 import { useData } from '@/contexts/DataContext';
 import {
@@ -10,8 +10,8 @@ import {
   getShiftTimeRange,
   getWorkedHoursToday,
 } from '@/database/services';
-import { calculateDistanceKm } from '@/utils/distance';
-import { locationTrackingService, LocationPoint } from '@/utils/locationTracking';
+import { measuredRouteDistanceKm, readWorkShiftRoute, workShiftRoute, type RouteMapPoint } from '@/utils/trackingRoute';
+import { locationTrackingService } from '@/utils/locationTracking';
 import { logger } from '@/utils/logger';
 import { parseMoney } from '@/utils/parseMoney';
 import { Ionicons } from '@expo/vector-icons';
@@ -51,7 +51,7 @@ export default function FecharDiaScreen() {
 
   // Rastreamento GPS e Modal de Resumo com Mapa
   const [routeModalVisible, setRouteModalVisible] = useState(false);
-  const [routePoints, setRoutePoints] = useState<LocationPoint[]>([]);
+  const [routePoints, setRoutePoints] = useState<RouteMapPoint[]>([]);
   const [trackedDistanceKm, setTrackedDistanceKm] = useState(0);
 
   useEffect(() => {
@@ -70,35 +70,11 @@ export default function FecharDiaScreen() {
       // Carrega pontos do serviço em execução, da última viagem finalizada ou do banco
       const tracking = locationTrackingService.getState();
       const lastTrip = locationTrackingService.getLastFinishedTrip();
-      let pointsToUse: LocationPoint[] = [];
-      let dist = 0;
-
-      if (tracking.points.length > 0 && (tracking.shiftId === shiftId || !tracking.shiftId)) {
-        pointsToUse = tracking.points;
-        dist = tracking.distanceKm;
-      } else if (lastTrip && lastTrip.points.length > 0 && (lastTrip.shiftId === shiftId || !lastTrip.shiftId)) {
-        pointsToUse = lastTrip.points;
-        dist = lastTrip.distanceKm;
-      } else {
-        if (shift?.route_polyline) {
-          try {
-            const parsed = JSON.parse(shift.route_polyline);
-            if (Array.isArray(parsed) && parsed.length > 0) {
-              pointsToUse = parsed;
-              for (let i = 1; i < parsed.length; i++) {
-                dist += calculateDistanceKm(
-                  parsed[i - 1].latitude,
-                  parsed[i - 1].longitude,
-                  parsed[i].latitude,
-                  parsed[i].longitude
-                );
-              }
-            }
-          } catch {
-            // Ignora erro de parse
-          }
-        }
-      }
+      const live = tracking.shiftId === shiftId ? tracking.points : [];
+      const last = lastTrip?.shiftId === shiftId ? lastTrip.points : [];
+      const pointsToUse = live.length ? workShiftRoute(live)
+        : last.length ? workShiftRoute(last) : readWorkShiftRoute(shift?.route_polyline);
+      const dist = measuredRouteDistanceKm(pointsToUse, true);
 
       setRoutePoints(pointsToUse);
       setTrackedDistanceKm(dist);
@@ -194,6 +170,7 @@ export default function FecharDiaScreen() {
   };
 
   const salvarNoBanco = async (shiftId: number) => {
+    let stoppedHere = false;
     setSalvando(true);
     try {
       const dataHoraFim = new Date().toISOString();
@@ -223,7 +200,14 @@ export default function FecharDiaScreen() {
         }))
         .filter((ride) => ride.amount > 0 && Number.isFinite(ride.rideCount) && ride.rideCount > 0);
 
-      const cleanRoutePoints = sanitizeRouteCoordinates(routePoints);
+      const tracking = locationTrackingService.getState();
+      const finished = tracking.isTracking && tracking.shiftId === shiftId
+        ? await locationTrackingService.stopTracking() : null;
+      stoppedHere = finished !== null;
+      const saved = await getShiftById(shiftId);
+      const stored = readWorkShiftRoute(saved?.route_polyline);
+      const cleanRoutePoints = finished?.points.length ? workShiftRoute(finished.points)
+        : stored.length ? stored : routePoints;
       const routeJson = cleanRoutePoints.length > 0 ? JSON.stringify(cleanRoutePoints) : undefined;
 
       await closeShiftWithRides(
@@ -233,12 +217,6 @@ export default function FecharDiaScreen() {
         ridesPayload,
         routeJson
       );
-
-      try {
-        await locationTrackingService.stopTracking();
-      } catch (trackErr) {
-        logger.warn({ context: 'FecharDia.salvarNoBanco', message: 'Erro ao parar rastreamento GPS', error: trackErr });
-      }
 
       await atualizarDados();
       const horasTrabalhadas = timeRange?.start_time
@@ -254,6 +232,17 @@ export default function FecharDiaScreen() {
       );
 
     } catch (error) {
+      if (stoppedHere) {
+        try {
+          const shift = await getShiftById(shiftId);
+          const last = locationTrackingService.getLastFinishedTrip();
+          if (shift && !shift.end_time && last?.shiftId === shiftId) {
+            await locationTrackingService.startTracking(shiftId, shift.start_km, last.points);
+          }
+        } catch (resumeError) {
+          logger.warn({ context: 'FecharDia', message: 'Falha ao retomar GPS após erro de fechamento.', error: resumeError });
+        }
+      }
       logger.error({ context: 'FecharDia.salvarNoBanco', message: 'Falha ao fechar turno.', error });
       Alert.alert("Erro", "Falha ao salvar dados.");
     } finally {

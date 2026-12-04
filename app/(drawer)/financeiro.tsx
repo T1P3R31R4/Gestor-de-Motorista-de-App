@@ -1,9 +1,11 @@
+import RouteSummaryModal from '@/components/RouteSummaryModal';
+import { measuredRouteDistanceKm, readWorkShiftRoute, type RouteMapPoint } from '@/utils/trackingRoute';
 import MonthSelector from '@/components/MonthSelector';
 import TransactionCard from '@/components/TransactionCard';
 import { colors } from '@/constants/AppColors';
 import { useData } from '@/contexts/DataContext';
 import {
-    getFinancialDataByMonth,
+    getFinancialDataByMonth, getShiftById,
     getMesSQL
 } from '@/database/services';
 import { logger } from '@/utils/logger';
@@ -11,7 +13,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from 'expo-router';
 import React, { useCallback, useState } from 'react';
 import {
-    ActivityIndicator,
+    ActivityIndicator, Alert,
     FlatList,
     ScrollView,
     StyleSheet,
@@ -22,7 +24,7 @@ import {
 import { BarChart, LineChart, PieChart } from "react-native-gifted-charts";
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-interface Turno { type: 'RECEITA'; id: number; date: string; amount: number; description: string; details: string; }
+interface Turno { kind: string; type: 'RECEITA'; id: number; date: string; amount: number; description: string; details: string; }
 interface Despesa { type: 'DESPESA'; id: number; date: string; amount: number; description: string; details: string | null; is_personal: boolean; }
 interface Abastecimento { type: 'COMBUSTIVEL'; id: number; date: string; amount: number; description: string; details: string; }
 
@@ -33,6 +35,20 @@ export default function FinanceiroScreen() {
   const { veiculoAtivo } = useData();
   const [abaAtiva, setAbaAtiva] = useState<'extrato' | 'relatorios'>('extrato');
   const [transacoes, setTransacoes] = useState<Transacao[]>([]);
+  const [route, setRoute] = useState<{ points: RouteMapPoint[]; distance: number; start: number; end: number | null } | null>(null);
+  const openShiftRoute = async (id: number) => {
+    try {
+      const shift = await getShiftById(id);
+      const points = readWorkShiftRoute(shift?.route_polyline);
+      if (!shift || !points.length) {
+        Alert.alert('Trajeto indisponível', 'Este turno não possui coordenadas GPS disponíveis.');
+        return;
+      }
+      setRoute({ points, distance: measuredRouteDistanceKm(points, true), start: shift.start_km, end: shift.end_km });
+    } catch {
+      Alert.alert('Erro', 'Não foi possível abrir o trajeto do turno.');
+    }
+  };
   const [loading, setLoading] = useState(true);
   const [dataFiltro, setDataFiltro] = useState(new Date());
 
@@ -59,7 +75,7 @@ export default function FinanceiroScreen() {
       const { shifts, expenses, fuelLogs, platformTotals } = await getFinancialDataByMonth(mesAlvo, veiculoAtivo?.id);
 
       const listaUnificada: Transacao[] = [
-        ...shifts.map(s => ({ type: 'RECEITA' as const, ...s, description: s.platforms || 'Vários Apps', amount: s.amount || 0 })),
+        ...shifts.map(s => ({ type: 'RECEITA' as const, ...s, description: s.activity || s.platforms || 'Registro sem receita' })),
         ...expenses.map(e => ({ type: 'DESPESA' as const, ...e, is_personal: e.is_personal === 1 })),
         ...fuelLogs.map(f => ({ type: 'COMBUSTIVEL' as const, ...f })),
       ].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
@@ -148,7 +164,7 @@ export default function FinanceiroScreen() {
       sinal = '-';
     }
 
-    return (
+    const card = (
       <TransactionCard
         iconName={iconName}
         iconColor={iconColor}
@@ -160,10 +176,24 @@ export default function FinanceiroScreen() {
         sinal={sinal}
       />
     );
+    if (item.type !== 'RECEITA' || item.kind !== 'work_shift') return card;
+    return (
+      <View>
+        {card}
+        <TouchableOpacity accessibilityRole="button" onPress={() => void openShiftRoute(item.id)}>
+          <Text style={{ color: colors.primary, padding: 8 }}>Ver trajeto do turno</Text>
+        </TouchableOpacity>
+      </View>
+    );
   };
 
   return (
     <View style={styles.container}>
+      {route && (
+        <RouteSummaryModal visible readOnly title="Trajeto do turno" onClose={() => setRoute(null)}
+          onConfirm={() => {}} routeCoordinates={route.points} distanciaGpsKm={route.distance}
+          kmInicial={route.start} kmFinalRegistrada={route.end} />
+      )}
       <View style={styles.header}>
         <Text style={styles.screenTitle}>Gestão Financeira</Text>
         <MonthSelector
