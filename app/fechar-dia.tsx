@@ -7,7 +7,6 @@ import {
   getMaxFuelKmInRange,
   getOpenShiftId,
   getShiftById,
-  getShiftStartKm,
   getShiftTimeRange,
   getWorkedHoursToday,
 } from '@/database/services';
@@ -42,6 +41,7 @@ export default function FecharDiaScreen() {
   const router = useRouter();
   const { turnoAbertoId, atualizarDados } = useData();
 
+  const [activity, setActivity] = useState<string | null>(null);
   const [kmInicial, setKmInicial] = useState<number>(0);
   const [kmFinal, setKmFinal] = useState('');
   const [ganhos, setGanhos] = useState<Ganho[]>([]);
@@ -62,7 +62,9 @@ export default function FecharDiaScreen() {
     async function carregarDadosTurno() {
       const shiftId = activeShiftId ?? (await resolveShiftId());
       if (shiftId === null) return;
-      const startKm = await getShiftStartKm(shiftId);
+      const shift = await getShiftById(shiftId);
+      const startKm = shift?.start_km ?? null;
+      setActivity(shift?.work_activity ?? null);
       if (startKm !== null) setKmInicial(startKm);
 
       // Carrega pontos do serviço em execução, da última viagem finalizada ou do banco
@@ -78,7 +80,6 @@ export default function FecharDiaScreen() {
         pointsToUse = lastTrip.points;
         dist = lastTrip.distanceKm;
       } else {
-        const shift = await getShiftById(shiftId);
         if (shift?.route_polyline) {
           try {
             const parsed = JSON.parse(shift.route_polyline);
@@ -265,6 +266,7 @@ export default function FecharDiaScreen() {
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <View style={styles.header}>
           <Text style={styles.title}>Fechar Caixa</Text>
+          {activity && <Text style={styles.subtitle}>Atividade do turno: {activity}</Text>}
           <Text style={styles.subtitle}>Insira os ganhos e corridas por App</Text>
         </View>
 

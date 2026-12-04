@@ -1,6 +1,7 @@
 import { colors } from '@/constants/AppColors';
 import { useData } from '@/contexts/DataContext';
-import { insertShift } from '@/database/services';
+import { profileActivities, WORK_ACTIVITIES_KEY } from '@/utils/workActivities';
+import { getAllSettings, insertShift } from '@/database/services';
 import { locationTrackingService } from '@/utils/locationTracking';
 import { logger } from '@/utils/logger';
 import { useRouter } from 'expo-router';
@@ -11,9 +12,28 @@ import { Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View 
 export default function IniciarDiaScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { dados, atualizarDados } = useData();
+  const { dados, atualizarDados, veiculoAtivo, listaVeiculos } = useData();
 
   const [salvando, setSalvando] = useState(false);
+
+  const [activities, setActivities] = useState<string[]>([]);
+  const [activity, setActivity] = useState('');
+  const [loadError, setLoadError] = useState(false);
+  const [reload, setReload] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    setLoadError(false);
+    getAllSettings().then((settings) => {
+      if (!active) return;
+      const names = profileActivities(settings[WORK_ACTIVITIES_KEY], listaVeiculos);
+      setActivities(names);
+      setActivity((previous) => names.includes(previous) ? previous : '');
+    }).catch(() => {
+      if (active) { setActivities([]); setActivity(''); setLoadError(true); }
+    });
+    return () => { active = false; };
+  }, [listaVeiculos, reload]);
 
   const [kmInicial, setKmInicial] = useState('');
   const [horario, setHorario] = useState(new Date().toLocaleTimeString().slice(0, 5));
@@ -43,7 +63,13 @@ export default function IniciarDiaScreen() {
 
     try {
       const dataHoraAtual = new Date().toISOString();
-      const shiftId = await insertShift(dataHoraAtual, kmInicialNum);
+      if (!veiculoAtivo || veiculoAtivo.car_function !== 'trabalho') {
+        Alert.alert('Selecione um veículo de trabalho na garagem.');
+        return;
+      }
+      const shiftId = await insertShift(dataHoraAtual, kmInicialNum, veiculoAtivo.id, {
+        workActivity: activity || undefined,
+      });
       logger.info({ context: 'IniciarDia.handleIniciar', message: 'Turno iniciado com sucesso.', extra: { shiftId } });
 
       try {
@@ -91,6 +117,27 @@ export default function IniciarDiaScreen() {
           placeholderTextColor={colors.muted}
         />
 
+        {activities.length > 0 && (
+          <View>
+            <Text style={styles.label}>Atividade deste turno (opcional)</Text>
+            {['', ...activities].map((name) => (
+              <TouchableOpacity
+                key={name}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: activity === name }}
+                onPress={() => setActivity(name)}
+                style={[styles.choice, activity === name && { borderColor: colors.primary }]}
+              >
+                <Text style={{ color: colors.text }}>{activity === name ? '● ' : '○ '}{name || 'Sem atividade informada'}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        )}
+        {loadError && (
+          <TouchableOpacity accessibilityRole="button" onPress={() => setReload((n) => n + 1)}>
+            <Text style={styles.label}>Falha ao carregar atividades. Tentar novamente</Text>
+          </TouchableOpacity>
+        )}
         <Text style={styles.label}>Horário de Início</Text>
         <TextInput
           style={styles.input}
@@ -156,6 +203,13 @@ const styles = StyleSheet.create({
     marginBottom: 8,
     fontSize: 14,
     fontWeight: '600',
+  },
+  choice: {
+    padding: 12,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 8,
   },
   input: {
     backgroundColor: colors.inputBackground,

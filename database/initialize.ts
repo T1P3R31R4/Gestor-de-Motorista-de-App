@@ -43,10 +43,10 @@ export async function ensureTrackingSchemaReady(): Promise<void> {
   const db = await getDatabase();
   try {
     const row = await db.getFirstAsync<{ version: number }>('SELECT version FROM db_version WHERE id = 1');
-    if ((row?.version ?? 0) >= 10) {
+    if ((row?.version ?? 0) >= 11) {
       // Garante que um db_version restaurado ou inconsistente não esconda
       // colunas faltantes após uma importação/interrupção.
-      await db.getFirstAsync('SELECT capture_mode, session_kind, lifecycle_state, deleted_at, trash_expires_at FROM shifts LIMIT 1');
+      await db.getFirstAsync('SELECT work_activity, capture_mode, session_kind, lifecycle_state, deleted_at, trash_expires_at FROM shifts LIMIT 1');
       await db.getFirstAsync('SELECT shift_id FROM trip_gps_retention LIMIT 1');
       trackingSchemaReady = true;
       return;
@@ -329,7 +329,7 @@ export async function initializeDatabase() {
 
   // V10: prepara retenção sem apagar informações GPS nesta atualização.
   await migrateTripRetentionV10(db, currentVersion);
-  currentVersion = Math.max(currentVersion, 10);
+  await migrateWorkActivityV11(db);
 
   logger.info({ context: 'Database.initialize', message: 'Banco de dados pronto e verificado.' });
 }
@@ -524,6 +524,11 @@ async function migrateToV9(db: SQLite.SQLiteDatabase, currentVersion: number) {
   }
 }
 
+async function migrateWorkActivityV11(db: SQLite.SQLiteDatabase) {
+  await ensureColumnExists(db, 'shifts', 'work_activity', 'ALTER TABLE shifts ADD COLUMN work_activity TEXT;');
+  await db.runAsync('UPDATE db_version SET version = 11 WHERE id = 1 AND version < 11');
+}
+
 /** Importações de backup V4-V6 restauram linhas sem os metadados V8. */
 export async function reconcileTrackingSessionsAfterBackupRestore(): Promise<void> {
   const db = await getDatabase();
@@ -531,4 +536,5 @@ export async function reconcileTrackingSessionsAfterBackupRestore(): Promise<voi
   await migrateToV8(db, 7);
   await migrateToV9(db, 8);
   await migrateTripRetentionV10(db, 9);
+  await migrateWorkActivityV11(db);
 }
