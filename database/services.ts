@@ -1,3 +1,4 @@
+import { offerCost, type OfferCost } from '@/utils/offerSignal';
 import { energyEstimate, type Energy, type EnergyRow } from '@/utils/vehicleEnergy';
 import { summarizeFinancialShifts, type FinancialShiftRow, type ShiftSummary } from '@/utils/financialShifts';
 export type { ShiftSummary } from '@/utils/financialShifts';
@@ -83,6 +84,8 @@ export interface DashboardData {
   consumoEstimado: number;
   precoGasolinaMedio: number;
   energyCostKm: number | null;
+  offerOperatingCost: OfferCost | null;
+  partialEnergyPrice: boolean;
   metaMensal: number;
   faturamento: number;
   lucroOperacional: number;
@@ -1606,6 +1609,11 @@ export async function getDashboardData(veiculoId?: number): Promise<DashboardDat
   const meiDasEstimadoMes = meiEnabled ? receitaBruta * meiTaxRate : 0;
 
   const energy = energyEstimate(energyRows, vehicle?.car_fuel ?? null, consumoEstimado);
+  let reference: number | null = null;
+  try {
+    reference = JSON.parse(settingsMap['offer_preferences_' + vehicleId] || '{}')?.reference ?? null;
+  } catch { /* Preferência inválida: usar somente o histórico disponível. */ }
+  const offerOperatingCost = offerCost(energy.cost, energy.measured, reference, custoPrevisto);
   const consumoCalculado = energy.measured;
   const precoGasolinaMedio = energy.price ?? 0;
   const custoTotalPorKmEstimado = (energy.cost ?? 0) + custoPrevisto;
@@ -1763,6 +1771,8 @@ export async function getDashboardData(veiculoId?: number): Promise<DashboardDat
     consumoEstimado,
     precoGasolinaMedio,
     energyCostKm: energy.cost,
+    offerOperatingCost,
+    partialEnergyPrice: energy.partialPrice,
     metaMensal,
     faturamento: receitaBruta,
     lucroOperacional,

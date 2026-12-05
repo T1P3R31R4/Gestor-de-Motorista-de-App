@@ -7,6 +7,8 @@ import {
   setActiveVehicle,
   VehicleRow,
 } from '@/database/services';
+import type { OfferCost } from '@/utils/offerSignal';
+import { useOfferReader } from '@/hooks/useOfferReader';
 import { logger } from '@/utils/logger';
 import React, { createContext, ReactNode, useCallback, useContext, useEffect, useState } from 'react';
 
@@ -21,6 +23,8 @@ interface DadosVeiculo {
   consumoEstimado: number;
   precoGasolinaMedio: number;
   energyCostKm: number | null;
+  offerOperatingCost: OfferCost | null;
+  partialEnergyPrice: boolean;
   horasTrabalhadasMes: string;
   horasTrabalhadasHoje: string;
   horasTrabalhadasHojeDecimal: number;
@@ -78,6 +82,8 @@ const dadosIniciais: DadosVeiculo = {
   consumoEstimado: 10.0,
   precoGasolinaMedio: 0,
   energyCostKm: null,
+  offerOperatingCost: null,
+  partialEnergyPrice: false,
   horasTrabalhadasMes: '0h 00m',
   horasTrabalhadasHoje: '0h 00m',
   horasTrabalhadasHojeDecimal: 0,
@@ -116,8 +122,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const [veiculoAtivo, setVeiculoAtivoState] = useState<VehicleRow | null>(null);
   const [listaVeiculos, setListaVeiculos] = useState<VehicleRow[]>([]);
 
-  const getCustoPorKm = () => dados.energyCostKm === null
-    ? '—' : (dados.energyCostKm + dados.custoPrevisto).toFixed(2);
+  useOfferReader(veiculoAtivo?.id ?? null, turnoAbertoId);
+
+  const getCustoPorKm = () => dados.offerOperatingCost?.perKm.toFixed(2).replace('.', ',') ?? 'Indisponível';
 
   const salvarConfiguracoes = async (
     meta: number,
@@ -166,6 +173,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
         consumoEstimado: dashboard.consumoEstimado,
         precoGasolinaMedio: dashboard.precoGasolinaMedio,
         energyCostKm: dashboard.energyCostKm,
+        offerOperatingCost: dashboard.offerOperatingCost,
+        partialEnergyPrice: dashboard.partialEnergyPrice,
         horasTrabalhadasMes: dashboard.horasTrabalhadasMes,
         horasTrabalhadasHoje: dashboard.horasTrabalhadasHoje,
         horasTrabalhadasHojeDecimal: dashboard.horasTrabalhadasHojeDecimal,

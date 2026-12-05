@@ -27,7 +27,12 @@ export interface EnergyRow {
 
 // Rows arrive in odometer order. Consumption requires consecutive full fills
 // with a consistent fuel; a change starts a fresh measurement interval.
-export function energyEstimate(rows: EnergyRow[], fuel: string | null, estimated: number) {
+export function energyEstimate(history: EnergyRow[], fuel: string | null, estimated: number) {
+  // fuel_logs registra litros. Um veículo exclusivamente a gasolina, diesel
+  // ou etanol permite interpretar a unidade mesmo nos lançamentos anteriores à S1.
+  const choices = energyChoices(fuel);
+  const single = choices.length === 1 && energyUnits[choices[0]] === 'L' ? choices[0] : null;
+  const rows = single ? history.map(row => row.source === null ? { ...row, source: single } : row) : history;
   const latest = rows[rows.length - 1];
   const electric = normalizeFuelCode(fuel) === 'eletrico';
   const sources = new Set(rows.map(row => row.source));
@@ -52,10 +57,14 @@ export function energyEstimate(rows: EnergyRow[], fuel: string | null, estimated
   const measured = measuredVolume > 0 ? distance / measuredVolume : 0;
   const consumption = measured || estimated;
   let price: number | null = null;
+  let partialPrice = false;
   if (electric) {
     const charges = rows.filter(row => row.source === 'Eletricidade');
-    if (charges.length && charges.every(row => row.total_paid !== null)) {
-      price = charges.reduce((s,r) => s + (r.total_paid ?? 0), 0) / charges.reduce((s,r) => s + r.quantity, 0);
+    const priced = charges.filter(row => row.total_paid !== null && row.quantity > 0);
+    partialPrice = priced.length < charges.length;
+    const total = priced.reduce((sum, row) => sum + (row.total_paid ?? 0), 0);
+    if (priced.length && (total > 0 || !partialPrice)) {
+      price = total / priced.reduce((sum, row) => sum + row.quantity, 0);
     }
   } else if (latest && latest.total_paid !== null && latest.quantity > 0 && latest.source) {
     price = latest.total_paid / latest.quantity;
@@ -64,5 +73,5 @@ export function energyEstimate(rows: EnergyRow[], fuel: string | null, estimated
     (normalizeFuelCode(fuel) === 'gnv' && (latest?.source !== 'GNV' || sources.size > 1));
   const cost = mixed || price === null || !Number.isFinite(consumption) || consumption <= 0 ? null :
     electric ? price * consumption / 100 : price / consumption;
-  return { measured: electric || mixed ? 0 : measured, price, cost };
+  return { measured: electric || mixed ? 0 : measured, price, cost, partialPrice };
 }
