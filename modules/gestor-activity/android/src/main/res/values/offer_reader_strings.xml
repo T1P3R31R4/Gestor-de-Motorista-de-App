@@ -1,0 +1,4 @@
+<resources>
+  <string name="gestor_offer_reader">Gestor Motorista · Semáforo de ofertas</string>
+  <string name="gestor_offer_description">Durante um turno aberto, lê o cartão de oferta do Uber Driver para calcular o saldo e mostrar um indicador na tela. O processamento é local.</string>
+</resources>

@@ -1,6 +1,6 @@
 {
   "platforms": ["android"],
   "android": {
-    "modules": ["expo.modules.gestoractivity.GestorActivityModule"]
+    "modules": ["expo.modules.gestoractivity.GestorActivityModule", "expo.modules.gestoractivity.OfferReaderModule"]
   }
 }

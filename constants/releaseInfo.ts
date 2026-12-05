@@ -1,2 +1,2 @@
 /** Marcador do bundle JS para identificar a versão instalada. */
-export const RELEASE_LABEL = 'Energia S1 (dev)';
+export const RELEASE_LABEL = 'Semáforo S3.5 (dev)';

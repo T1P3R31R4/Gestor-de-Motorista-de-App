@@ -500,7 +500,7 @@ function DashboardPasseio() {
             unit="R$"
             alertColor={dados.gastosCarro + dados.gastosPessoais > 0 ? colors.danger : colors.muted}
           />
-          <DashboardCard title="Custo/Km" value={getCustoPorKm()} unit="R$/km" alertColor={dados.energyCostKm === null ? colors.muted : colors.primary} />
+          <DashboardCard title={dados.offerOperatingCost?.source === 'referencia' ? 'Custo/km (referência)' : dados.partialEnergyPrice && dados.offerOperatingCost ? 'Custo/km (recargas com valor)' : 'Custo/km'} value={getCustoPorKm()} unit={dados.offerOperatingCost ? "R$" : ""} alertColor={dados.offerOperatingCost === null ? colors.muted : colors.primary} />
         </View>
       </View>
 
@@ -811,7 +811,7 @@ function DashboardTrabalho() {
   const barraHorasColor = horasExcedidas > 0 ? colors.danger : colors.primary;
 
   const getCorCusto = () => {
-    const valor = parseFloat(custoKm);
+    const valor = dados.offerOperatingCost?.perKm ?? NaN;
     if (!Number.isFinite(valor)) return colors.muted;
     if (valor > 1.0) return colors.danger;
     if (valor > 0.7) return colors.warning;
@@ -897,7 +897,7 @@ function DashboardTrabalho() {
             unit="R$"
             alertColor={colors.danger}
           />
-          <DashboardCard title="Custo por Km" value={custoKm} unit="R$" alertColor={getCorCusto()} />
+          <DashboardCard title={dados.offerOperatingCost?.source === 'referencia' ? 'Custo/km (referência)' : dados.partialEnergyPrice && dados.offerOperatingCost ? 'Custo/km (recargas com valor)' : 'Custo por km'} value={custoKm} unit={dados.offerOperatingCost ? 'R$' : ''} alertColor={getCorCusto()} />
           <DashboardCard
             title="Consumo Medio"
             value={`${dados.consumoMedio > 0 ? dados.consumoMedio : dados.consumoEstimado} ${consumptionUnit(veiculoAtivo?.car_fuel)}`}

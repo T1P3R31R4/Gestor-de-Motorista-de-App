@@ -4,7 +4,7 @@
     "slug": "gestor-motorista",
     "owner": "t1p3r31r4",
     "scheme": "gestormotorista",
-    "version": "1.0.0",
+    "version": "1.0.2",
     "orientation": "portrait",
     "icon": "./assets/android-icon-monochrome.png",
     "userInterfaceStyle": "automatic",
